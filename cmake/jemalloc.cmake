@@ -15,6 +15,18 @@
 #--- EXTERNAL PROJECTS  --------------------------------------------------------------
 include(ExternalProject)
 
+# Make: $(MAKE) joins the jobserver of the parent make. Ninja has no jobserver, so give jemalloc's make its own -j.
+if(CMAKE_GENERATOR MATCHES "Makefiles")
+  set(jemalloc_BUILD_COMMAND $(MAKE))
+else()
+  include(ProcessorCount)
+  ProcessorCount(jemalloc_NPROC)
+  if(jemalloc_NPROC EQUAL 0)
+    set(jemalloc_NPROC 1)
+  endif()
+  set(jemalloc_BUILD_COMMAND make -j${jemalloc_NPROC})
+endif()
+
 ExternalProject_Add(jemalloc
   GIT_REPOSITORY "https://github.com/jemalloc/jemalloc.git"
   GIT_TAG "5.3.0"
@@ -28,7 +40,7 @@ ExternalProject_Add(jemalloc
   SOURCE_DIR "${CMAKE_BINARY_DIR}/3rdparty/jemalloc"
 
   BUILD_IN_SOURCE 1
-  BUILD_BYPRODUCTS ${jemalloc_STATIC} ${jemalloc_STATIC_PIC}
+  BUILD_BYPRODUCTS ${CMAKE_BINARY_DIR}/jemalloc/lib/libjemalloc.a ${CMAKE_BINARY_DIR}/jemalloc/lib/libjemalloc_pic.a
 
   CONFIGURE_COMMAND ./autogen.sh
     COMMAND ./configure --disable-shared
@@ -37,7 +49,7 @@ ExternalProject_Add(jemalloc
                         --with-malloc-conf=abort_conf:true,background_thread:true,metadata_thp:auto,dirty_decay_ms:300000,muzzy_decay_ms:300000
                         "CFLAGS=${CMAKE_C_FLAGS} -Wno-missing-attributes"
 
-  BUILD_COMMAND ${MAKE}
+  BUILD_COMMAND ${jemalloc_BUILD_COMMAND}
   # TODO: -j1 is a workaround for GH-39628: [C++] Use -j1 for cmake >= 3.28
   # Similar solution in Apache Arrow: https://github.com/apache/arrow/pull/39629
   INSTALL_COMMAND make install -j1
