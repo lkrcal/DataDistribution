@@ -1,0 +1,76 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "alidist",
+      "hidden": true,
+      "description": "Dependencies from a loaded alidist environment (alienv or the dd-deps image), same options as the alidist recipe",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "${sourceDir}/install/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "Boost_ROOT": "$env{BOOST_ROOT}",
+        "FairLogger_ROOT": "$env{FAIRLOGGER_ROOT}",
+        "InfoLogger_ROOT": "$env{LIBINFOLOGGER_ROOT}",
+        "FairMQ_ROOT": "$env{FAIRMQ_ROOT}",
+        "ppconsul_DIR": "$env{PPCONSUL_ROOT}/cmake",
+        "O2_ROOT": "$env{O2_ROOT}",
+        "protobuf_MODULE_COMPATIBLE": "ON",
+        "Monitoring_ROOT": "$env{MONITORING_ROOT}",
+        "Protobuf_ROOT": "$env{PROTOBUF_ROOT}",
+        "CMAKE_LINK_DEPENDS_USE_LINKER": "OFF",
+        "UCX_ROOT": "$env{UCX_ROOT}",
+        "CMAKE_POLICY_DEFAULT_CMP0144": "NEW",
+        "CMAKE_POLICY_DEFAULT_CMP0167": "NEW"
+      }
+    },
+    {
+      "name": "relwithdebinfo",
+      "displayName": "RelWithDebInfo (as built by aliBuild)",
+      "inherits": "alidist",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug (-O0, for gdb)",
+      "inherits": "alidist",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "relwithdebinfo",
+      "configurePreset": "relwithdebinfo"
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "relwithdebinfo",
+      "configurePreset": "relwithdebinfo",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
