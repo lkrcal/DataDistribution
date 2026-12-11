@@ -56,7 +56,12 @@ else
   export FULL_MI100_SERIALIZATION=1
   if [ "$EPN_NODE_MI100" = 1 ]; then
     export TFDELAY=${TFDELAY:-2.3}
-    export CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow="GPU_proc.amdMI100SerializationWorkaround=1;${CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow:-}"
+    # fst_run.sh sets GPU_proc.amdMI100SerializationWorkaround=1 for its O2PDPSuite; O2 removed the
+    # option on 2025-12-03 (4b0f130b0, "Remove non-working MI100 serialization workaround") and
+    # aborts on unknown keys: set it only when this O2 still has it
+    if grep -qa amdMI100SerializationWorkaround $O2_ROOT/lib/libO2GPUTracking.so; then
+      export CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow="GPU_proc.amdMI100SerializationWorkaround=1;${CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow:-}"
+    fi
   else
     export TFDELAY=${TFDELAY:-3.1}
   fi
