@@ -77,6 +77,19 @@ stop() {
   pkill -INT -f 'o2-dpl-run --session'
   pkill -INT -x StfBuilder
 }
+# A DPL driver stops on SIGINT only after its processes did; a process waiting for an end of stream
+# that will not come (the calibration proxies after a reconstruction crash) does not. SIGTERM to the
+# processes of the workflows ends them, and their drivers with them; SIGKILL what is left after that.
+stop_hard() {
+  stop
+  local t
+  for t in $(seq 12); do pgrep -f 'o2-dpl-run --session' > /dev/null || return; sleep 5; done
+  echo "fst-dd: SIGTERM to the processes of the DPL workflows"
+  for p in $(pgrep -f 'o2-dpl-run --session'); do pkill -TERM -P $p; done
+  for t in $(seq 12); do pgrep -f 'o2-dpl-run --session' > /dev/null || return; sleep 5; done
+  echo "fst-dd: SIGKILL to the DPL workflows"
+  for p in $(pgrep -f 'o2-dpl-run --session'); do pkill -KILL -P $p; kill -KILL $p; done
+}
 trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; stop' INT TERM
 
 $O2_ROOT/prodtests/full-system-test/start_tmux.sh dd &
@@ -94,13 +107,13 @@ watchdog() {
   sample() { used=$(df -B1M --output=used /dev/shm | tail -1); [ $used -gt $peak ] && peak=$used; echo $peak > $WORKDIR/.shm_peak_mb; }
   while ! pgrep -x StfBuilder > /dev/null; do
     kill -0 $fst 2> /dev/null || return
-    [ $t -ge ${FST_START_TIMEOUT:-600} ] && { echo "fst-dd: StfBuilder did not start in $t s, stopping" | tee $WORKDIR/.watchdog; stop; return; }
+    [ $t -ge ${FST_START_TIMEOUT:-600} ] && { echo "fst-dd: StfBuilder did not start in $t s, stopping" | tee $WORKDIR/.watchdog; stop_hard; return; }
     sample; sleep 5; t=$((t + 5))
   done
   while pgrep -x StfBuilder > /dev/null; do sample; sleep 5; done
   t=0
   while pgrep -f 'o2-dpl-run --session' > /dev/null; do
-    [ $t -ge ${FST_DRAIN_TIMEOUT:-600} ] && { echo "fst-dd: DPL workflows still running $t s after StfBuilder ended, stopping them" | tee $WORKDIR/.watchdog; stop; return; }
+    [ $t -ge ${FST_DRAIN_TIMEOUT:-600} ] && { echo "fst-dd: DPL workflows still running $t s after StfBuilder ended, stopping them" | tee $WORKDIR/.watchdog; stop_hard; return; }
     sample; sleep 5; t=$((t + 5))
   done
 }
@@ -121,12 +134,13 @@ echo "TFs sent by StfBuilder: ${sent:-none}, reconstructed: $reco; peak shared m
 
 failed=$(grep -lE "SEVERE|Workflow crashed|Bus error|Segmentation fault|core dumped" dpl_tasks_*.log)
 problems=()
-[ -n "$failed" ] && problems+=("errors in: $failed")
+[ -n "$failed" ] && problems+=("errors in: $(echo $failed)")
 [ -e .watchdog ] && problems+=("$(cat .watchdog)")
 [ "${sent:-0}" -eq "$NTIMEFRAMES" ] || problems+=("StfBuilder sent ${sent:-no} TFs of $NTIMEFRAMES")
 [ "$reco" -eq "${sent:-0}" ] || problems+=("$reco TFs reconstructed of ${sent:-0} sent")
 if [ ${#problems[@]} -gt 0 ]; then
-  printf 'FST run FAILED: %s\n' "${problems[@]}"
+  echo "FST run FAILED:"
+  printf '  %s\n' "${problems[@]}"
   [ -n "$failed" ] && grep -h -m3 -E "First error|Bus error|Segmentation fault|Memory pool size exceeded" $failed
   exit 1
 fi

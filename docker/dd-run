@@ -54,8 +54,10 @@ esac
 if [ $fst = 1 ]; then
   # tmpfs with transparent hugepages, like the host /dev/shm; docker --tmpfs and --shm-size give
   # 4 KB pages, which makes the FST shared memory setup take minutes. It uses RAM only for what is
-  # written. With GPUTYPE=HIP both reconstruction workflows register (touch) their whole SHMSIZE
-  # segment, 2 x 128 GB, plus StfBuilder's 32 GB: 256g was too small (Bus error in StfBuilder).
+  # written. With GPUTYPE=HIP (start_tmux.sh's EPN mode) on an MI100 node both reconstruction
+  # workflows lock their whole 168 GiB segment and StfBuilder's 168 GiB data region is registered
+  # with the GPUs: 505 GiB measured, like the online shm-manager (2 x 168 GiB segments, 168 + 1 GiB
+  # regions). The CPU FST needs much less.
   shm_opts=size=${FST_SHM_SIZE:-512g},huge=always,nosuid,nodev
   if have=$(docker volume inspect -f '{{index .Options "o"}}' fst-shm 2> /dev/null); then
     [ "$have" = "$shm_opts" ] || {
