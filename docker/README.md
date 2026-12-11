@@ -247,7 +247,7 @@ DataDistribution/docker/dd-run --fst -e DD_PRESET=debug                      # S
 | `NTIMEFRAMES` | `3` (GPU), `1` (CPU) | TFs StfBuilder sends; each goes to one of the GPUs |
 | `TFDELAY` | `2.3` (MI100), `3.1` (MI50), `90` (CPU) | seconds between TFs. On CPU the reconstruction takes ~60 s per TF; with too short a delay the TF arrives after the end of stream |
 | `DD_PRESET` / `DD_BUILD_DIR` | `relwithdebinfo` / `build/$DD_PRESET` | where `StfBuilder` comes from |
-| `SEVERITY` | `error` | as `fst_run.sh`; the GPU reconstruction times are printed anyway |
+| `SEVERITY` | `error` (GPU), `info` (CPU) | GPU as `fst_run.sh`, which still prints the reconstruction times; on CPU `error` hides them |
 | `FST_START_TIMEOUT`, `FST_DRAIN_TIMEOUT` | `600` | watchdog, below |
 | `DATASET_PATH`, `WORKFLOW_PARAMETERS`, `WORKFLOW_DETECTORS_EXCLUDE`, `EPN_NODE_MI100`, and the O2 variables (`GPUMEMSIZE`, `SHMSIZE`, `CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow`, ...) | | passed on to `start_tmux.sh` |
 

@@ -30,7 +30,6 @@ echo "Working and logging directory: $WORKDIR"
 
 # as in fst_run.sh
 export FILEWORKDIR=$DATASET_PATH
-export SEVERITY=${SEVERITY:-error}
 export GEN_TOPO_WORKDIR=$WORKDIR/gen_topo
 export ARGS_EXTRA_PROCESS_o2_eve_export_workflow="--disable-write"
 export WORKFLOW_PARAMETERS=${WORKFLOW_PARAMETERS-EVENT_DISPLAY,CALIB,CALIB_LOCAL_AGGREGATOR,CALIB_PROXIES}
@@ -49,13 +48,15 @@ export EPN_NODE_MI100
 export GPUTYPE=${GPUTYPE:-CPU}
 if [ "$GPUTYPE" = CPU ]; then
   export FST_TMUX_NO_EPN=1 NTIMEFRAMES=${NTIMEFRAMES:-1} TFDELAY=${TFDELAY:-90}
+  # outside EPN mode SEVERITY=error hides the reconstruction times, which the check below counts
+  export SEVERITY=${SEVERITY:-info}
   export SHMSIZE=${SHMSIZE:-$((128 << 30))} DDSHMSIZE=${DDSHMSIZE:-$((32 << 10))}
   # in EPN mode start_tmux.sh sets the CCDB itself
   export DPL_CONDITION_BACKEND=${DPL_CONDITION_BACKEND:-http://o2-ccdb.internal}
   export ALL_EXTRA_CONFIG="${ALL_EXTRA_CONFIG:-};NameConf.mCCDBServer=${DPL_CONDITION_BACKEND};"
   export GEN_TOPO_QC_OVERRIDE_CCDB_SERVER=${DPL_CONDITION_BACKEND}
 else
-  export FULL_MI100_SERIALIZATION=1 NTIMEFRAMES=${NTIMEFRAMES:-3}
+  export FULL_MI100_SERIALIZATION=1 NTIMEFRAMES=${NTIMEFRAMES:-3} SEVERITY=${SEVERITY:-error}
   if [ "$EPN_NODE_MI100" = 1 ]; then
     export TFDELAY=${TFDELAY:-2.3}
     # fst_run.sh sets GPU_proc.amdMI100SerializationWorkaround=1 for its O2PDPSuite; O2 removed the
