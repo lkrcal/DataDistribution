@@ -160,7 +160,16 @@ status)
   running && echo "build: running ($NAME)" || echo "build: not running"
   [ -f "$SW/.dd-deps-complete" ] && echo "installation: complete" || echo "installation: not complete"
   [ -d "$SW" ] && du -sh "$SW" 2>/dev/null | sed 's/^/disk use: /'
-  docker images "dd-deps:$tag" --format 'image: {{.Repository}}:{{.Tag}} {{.ID}} {{.CreatedSince}} {{.Size}}' | grep . || echo "image: none"
+  # images made from this installation, found by their labels whatever they are tagged now
+  # (older images have the short commit in alidist.commit, and no flavour label if CPU)
+  found=0
+  for id in $({ docker images -q --no-trunc --filter "label=alidist.commit=$commit"; docker images -q --no-trunc --filter "label=alidist.commit=$short"; } | sort -u); do
+    f=$(docker image inspect -f '{{index .Config.Labels "dd-deps.flavour"}}' "$id")
+    if [ $flavour = hip ]; then [ "$f" = hip ] || continue; else [ "$f" != hip ] || continue; fi
+    echo "image: $(docker image inspect -f '{{join .RepoTags " "}}' "$id") ${id:7:12} $(docker image inspect -f '{{.Created}}' "$id" | cut -c1-16)"
+    found=1
+  done
+  [ $found = 1 ] || echo "image: none"
   ls -t "$TOP"/logs/*-dd-deps-build-$tag.log 2>/dev/null | head -1 | sed 's/^/last build log: /'
   ;;
 shell)
@@ -188,6 +197,7 @@ image)
   docker run --rm "dd-deps:$tag" ddbuild --plan 2>&1 | grep -E '^build ' \
     | grep -v '^build DataDistribution/' && { echo "WARNING: dd-deps:$tag would still compile more than DataDistribution" >&2; exit 1; }
   echo "image dd-deps:$tag ready; the build cache holds a copy of the installation, free it with: docker builder prune -f"
+  echo "give it a name that says what it is, e.g.: docker tag dd-deps:$tag dd-deps:alidist-o2-daily-YYYYMMDD-$flavour && docker rmi dd-deps:$tag"
   ;;
 *) usage ;;
 esac

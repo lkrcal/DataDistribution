@@ -32,7 +32,17 @@ Every script prints each docker command, prefixed with `+`, before running it. W
 | `dd-deps:alidist-<hash>-hip` | the same, but O2 with HIP for MI50/MI100 (gfx906, gfx908) | `DataDistribution/docker/dd-deps --hip` |
 | `dd:<dd-hash>-alidist-<hash>` | a `dd-deps` image plus DD built by aliBuild, as in production | `docker commit`, [step 3](#alibuild-build-of-dd-and-a-dd-image) |
 
-`<hash>` is `git rev-parse --short` of the alidist commit; the image label `alidist.commit` has the full hash.
+`<hash>` is `git rev-parse --short` of the alidist commit; the image label `alidist.commit` has the full hash, and `dd-deps.flavour` says `cpu` or `hip`.
+
+**Naming:** `dd-deps image` names an image by its alidist hash. Then give it one name that says what it is, and drop the hash name:
+
+```bash
+docker tag dd-deps:alidist-c36718dc9 dd-deps:alidist-o2-daily-20261211-cpu && docker rmi dd-deps:alidist-c36718dc9
+```
+
+- **Scheme:** `dd-deps:alidist-o2-daily-<date>-<flavour>` for an alidist base that is an O2 daily, `dd-deps:alidist-pr<number>-<flavour>` for an alidist pull request, `dd:<dd-hash>-<the dd-deps name without dd-deps:>` for a DD image.
+- **`dd-deps status` finds the images of an installation by their labels,** whatever they are called.
+- **`dd-run` keys the DD build tree on the image name** (`build/dd-deps_<name>`). After renaming an image, rename its build tree the same way; the path inside the container stays the same, so the build carries on.
 
 ## 1. Builder image
 
