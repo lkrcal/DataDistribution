@@ -2,13 +2,16 @@
 # FST with DataDistribution as input, inside a dd-deps container: run it with docker/dd-run --fst.
 # Writes one directory per run into the current directory (/fst in the container).
 # Mirrors /tools/epn-tools/fst_run.sh (dataset, workflow parameters, excluded detectors, CCDB),
-# but one DPL workflow, CPU by default (GPUTYPE=HIP needs a dd-deps:...-hip image and the GPU devices),
-# and StfBuilder from the DD CMake build: build/$DD_PRESET (default debug), or DD_BUILD_DIR relative to the DD checkout.
+# but CPU by default (GPUTYPE=HIP needs a dd-deps:...-hip image and the GPU devices), and StfBuilder
+# from the DD CMake build: build/$DD_PRESET (default debug), or DD_BUILD_DIR relative to the DD checkout.
+# start_tmux.sh runs two reconstruction workflows (NUMAID 0 and 1, logs dpl_tasks_0/1; a TF goes to
+# one of them), StfBuilder (dpl_tasks_2) and the calibration aggregators (dpl_tasks_3_*).
 export PATH=/opt/alice/DataDistribution/${DD_BUILD_DIR:-build/${DD_PRESET:-debug}}/bin:$PATH
 echo "StfBuilder: $(which StfBuilder)"
 
 DATASET_PATH=${DATASET_PATH:-/scratch/fst/fst-2025-09-24}
-WORKDIR=$PWD/$(hostname -s)_$(basename $DATASET_PATH)_$(date +%FT%T)
+# FST_HOST: the host's name, from dd-run (the container's own hostname is its ID)
+WORKDIR=$PWD/${FST_HOST:-$(hostname -s)}_$(basename $DATASET_PATH)_$(date +%FT%T)
 mkdir -p $WORKDIR/gen_topo && cd $WORKDIR
 echo "Working and logging directory: $WORKDIR"
 
@@ -32,6 +35,31 @@ export DPL_CONDITION_BACKEND=${DPL_CONDITION_BACKEND:-http://o2-ccdb.internal}
 export ALL_EXTRA_CONFIG="${ALL_EXTRA_CONFIG:-};NameConf.mCCDBServer=${DPL_CONDITION_BACKEND};"
 export GEN_TOPO_QC_OVERRIDE_CCDB_SERVER=${DPL_CONDITION_BACKEND}
 
-export FST_TMUX_BATCH_MODE=1 FST_TMUX_NOWAIT=1 FST_TMUX_LOGPREFIX=$WORKDIR/dpl_tasks
-$O2_ROOT/prodtests/full-system-test/start_tmux.sh dd && echo "FST run done" || echo "FST run failed"
-grep -h -E "Reconstruction time for this TF|Tracker summary" dpl_tasks_0.log || echo "no reconstruction time found"
+# FST_TMUX_KILLCHAINS: 60 s after StfBuilder ends, send SIGINT to every DPL workflow. Without it the
+# calibration aggregators wait forever for an end of stream when the reconstruction or StfBuilder crashed.
+export FST_TMUX_BATCH_MODE=1 FST_TMUX_NOWAIT=1 FST_TMUX_KILLCHAINS=1 FST_TMUX_LOGPREFIX=$WORKDIR/dpl_tasks
+
+# This script is PID 1 of the container, which ignores SIGINT and SIGTERM without a handler:
+# on Ctrl-C or docker stop, stop the workflows and StfBuilder, then let start_tmux.sh finish.
+stop() {
+  echo "fst-dd: stopping the DPL workflows and StfBuilder"
+  pkill -INT -f 'o2-dpl-run --session'
+  pkill -INT -x StfBuilder
+}
+trap stop INT TERM
+$O2_ROOT/prodtests/full-system-test/start_tmux.sh dd &
+fst=$!
+while kill -0 $fst 2>/dev/null; do wait $fst; done   # wait returns early when a signal arrives
+
+# DPL leaves its shared memory behind; in the tmpfs volume it would hold the RAM until the next run
+rm -f /dev/shm/*fmq*
+
+echo "Reconstruction times (both workflows):"
+grep -h -E "Reconstruction time for this TF|Tracker summary" dpl_tasks_0.log dpl_tasks_1.log || echo "  none found"
+failed=$(grep -lE "SEVERE|Workflow crashed|Bus error|Segmentation fault|core dumped" dpl_tasks_*.log)
+if [ -n "$failed" ]; then
+  echo "FST run FAILED, errors in: $failed"
+  grep -h -m3 -E "First error|Bus error|Segmentation fault" $failed
+  exit 1
+fi
+echo "FST run OK: $WORKDIR"

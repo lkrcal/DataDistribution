@@ -6,7 +6,7 @@
 #   -n          dry run: print the docker command instead of running it
 #   --image     default: the newest dd-deps image; also DD_IMAGE=...
 #   --fst       run the FST: container dd-fst (one at a time), working directory $TOP/fst,
-#               hugepage tmpfs volume fst-shm as /dev/shm, unlimited memlock
+#               hugepage tmpfs volume fst-shm as /dev/shm (FST_SHM_SIZE, default 512g), unlimited memlock
 #   -e VAR=VAL  environment for the container, e.g. -e NTIMEFRAMES=3 -e TFDELAY=200
 #
 # TOP is the directory containing this DataDistribution checkout (on epn290 /data/lkrcal/alice).
@@ -53,12 +53,19 @@ esac
 
 if [ $fst = 1 ]; then
   # tmpfs with transparent hugepages, like the host /dev/shm; docker --tmpfs and --shm-size give
-  # 4 KB pages, which makes the FST shared memory setup take minutes
-  docker volume inspect fst-shm > /dev/null 2>&1 || [ $dry = 1 ] \
-    || docker volume create --driver local --opt type=tmpfs --opt device=tmpfs \
-         --opt o=size=256g,huge=always,nosuid,nodev fst-shm > /dev/null
+  # 4 KB pages, which makes the FST shared memory setup take minutes. It uses RAM only for what is
+  # written. With GPUTYPE=HIP both reconstruction workflows register (touch) their whole SHMSIZE
+  # segment, 2 x 128 GB, plus StfBuilder's 32 GB: 256g was too small (Bus error in StfBuilder).
+  shm_opts=size=${FST_SHM_SIZE:-512g},huge=always,nosuid,nodev
+  if have=$(docker volume inspect -f '{{index .Options "o"}}' fst-shm 2> /dev/null); then
+    [ "$have" = "$shm_opts" ] || {
+      echo "the volume fst-shm has $have, not $shm_opts: remove it (docker volume rm fst-shm, with no FST running) and run again" >&2
+      exit 1; }
+  elif [ $dry = 0 ]; then
+    docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=$shm_opts fst-shm > /dev/null
+  fi
   # no --network host: it would share the abstract sockets of DD and DPL with the host
-  opts+=(--name dd-fst -v fst-shm:/dev/shm --ulimit memlock=-1 --security-opt seccomp=unconfined -w /fst)
+  opts+=(--name dd-fst -e FST_HOST="$(hostname -s)" -v fst-shm:/dev/shm --ulimit memlock=-1 --security-opt seccomp=unconfined -w /fst)
   [ $# -gt 0 ] || set -- /opt/alice/DataDistribution/docker/fst-dd.sh
 else
   opts+=(--shm-size 64g -w /opt/alice/DataDistribution)

@@ -215,16 +215,16 @@ docker rm dd-build-$TAG
 DataDistribution/docker/dd-run --fst                                        # 1 TF, CPU, StfBuilder from build/debug
 DataDistribution/docker/dd-run --fst -e NTIMEFRAMES=3 -e TFDELAY=200        # more TFs
 DataDistribution/docker/dd-run --fst -e DD_PRESET=relwithdebinfo            # StfBuilder from build/relwithdebinfo
+DataDistribution/docker/dd-run --image dd-deps:<tag>-hip --fst -e GPUTYPE=HIP -e NTIMEFRAMES=3 -e TFDELAY=30   # on the GPUs
 ```
 
 **Before the first run, build DD with the debug preset in the same image:** the FST takes `StfBuilder` from that image's build tree.
 
-`docker/fst-dd.sh` mirrors the EPN configuration in `/tools/epn-tools/fst_run.sh`: the dataset `/scratch/fst/fst-2025-09-24`, `WORKFLOW_PARAMETERS=EVENT_DISPLAY,CALIB,CALIB_LOCAL_AGGREGATOR,CALIB_PROXIES`, `WORKFLOW_DETECTORS_EXCLUDE=PHS,CPV`, and the CCDB `http://o2-ccdb.internal`. It differs in three ways:
+`docker/fst-dd.sh` mirrors the EPN configuration in `/tools/epn-tools/fst_run.sh`: the dataset `/scratch/fst/fst-2025-09-24`, `WORKFLOW_PARAMETERS=EVENT_DISPLAY,CALIB,CALIB_LOCAL_AGGREGATOR,CALIB_PROXIES`, `WORKFLOW_DETECTORS_EXCLUDE=PHS,CPV`, and the CCDB `http://o2-ccdb.internal`. It differs in two ways:
 
 | | `fst-dd.sh` | EPN `fst_run.sh` |
 |---|---|---|
 | reconstruction | CPU by default (`GPUTYPE=HIP` needs a `-hip` image) | HIP, all GPUs |
-| workflows | one | one per NUMA domain |
 | O2 | from the image | the module `O2PDPSuite/epn-...` |
 
 **Variables** (set with `-e VAR=VALUE`):
@@ -234,21 +234,27 @@ DataDistribution/docker/dd-run --fst -e DD_PRESET=relwithdebinfo            # St
 | `NTIMEFRAMES` | `1` | TFs DD sends. `fst_run.sh` uses 1024; O2DPG's default is -1, endless |
 | `TFDELAY` | `90` | seconds between TFs, and before the end of stream. CPU reconstruction takes ~60 s per TF; with too short a delay the TF arrives after the end of stream and `Processed 0 TFs` |
 | `DD_PRESET` / `DD_BUILD_DIR` | `debug` / `build/$DD_PRESET` | where `StfBuilder` comes from |
-| `GPUTYPE` | `CPU` | `HIP` with a `-hip` image (not tested yet) |
+| `GPUTYPE` | `CPU` | `HIP` with a `-hip` image |
 | `SEVERITY` | `info` | `fst_run.sh` uses `error`, which hides the timing lines |
 | `DATASET_PATH`, `SHMSIZE`, `DDSHMSIZE`, `WORKFLOW_PARAMETERS`, `WORKFLOW_DETECTORS_EXCLUDE` | as in the script | |
 
 **Results:**
 - Each run writes `fst/<host>_<dataset>_<date>/`.
-- The logs: `dpl_tasks_0.log` and `dpl_tasks_1.log` are the reconstruction workflow, `dpl_tasks_2.log` is StfBuilder, and `dpl_tasks_3_*.log` are the calibration aggregators.
-- The script prints the reconstruction times at the end.
-- Reference, 1 TF on CPU (2026-12-04): its-tracker 8 s, TPC reconstruction 53 s, 217 s in total.
+- The logs: `dpl_tasks_0.log` and `dpl_tasks_1.log` are the two reconstruction workflows (`NUMAID` 0 and 1; each TF goes to one of them, so one log can show `Processed 0 TFs` while the other has the TF), `dpl_tasks_2.log` is StfBuilder, and `dpl_tasks_3_*.log` are the calibration aggregators.
+- At the end the script prints the reconstruction times from both workflows and `FST run OK`, or `FST run FAILED` with the logs that have a crash or a `SEVERE` error; then the container exits with 1.
+- Reference, 1 TF on CPU: its-tracker 8 s, TPC reconstruction 53 s, 217 s in total (2026-12-04, `dd-deps:alidist-b5e91ff7d`); its-tracker 7.5 s, TPC reconstruction 65 s (2026-12-11, `dd-deps:alidist-c36718dc9-hip`, O2 daily-20261211).
 
 **What `--fst` sets up, and why:**
-- **`/dev/shm`:** the docker volume `fst-shm`, a 256 GB tmpfs with transparent hugepages, like the host's. `--shm-size` and `--tmpfs` give 4 KB pages; the shared memory setup then takes minutes, and StfBuilder can time out before DPL is ready. Memory is used only while a run writes to it.
+- **`/dev/shm`:** the docker volume `fst-shm`, a tmpfs with transparent hugepages like the host's, 512 GB (`FST_SHM_SIZE`). `--shm-size` and `--tmpfs` give 4 KB pages; the shared memory setup then takes minutes, and StfBuilder can time out before DPL is ready.
+  - **Size:** with `GPUTYPE=HIP` both reconstruction workflows register their whole 128 GB segment with the GPU, which writes all of it, plus 32 GB for StfBuilder. The first HIP run on 2026-12-11 with 256 GB filled the volume: `Bus error` in StfBuilder and `Error registering memory for GPU`.
+  - **RAM:** the volume uses RAM for what is in it. DPL leaves its segments behind, so `fst-dd.sh` deletes `/dev/shm/*fmq*` at the end of a run (`start_tmux.sh` also does at the start).
+  - **Changing the size:** a volume keeps the size it was created with, and `dd-run` refuses to use one of another size: `docker volume rm fst-shm` with no FST running, and the next `--fst` creates it again.
 - **No `--network host`:** it shares the abstract unix sockets between DD and DPL (`@stfb-to-dpl`) with the whole host. The 2026-12-08 run with it sent the TF, but the readout proxy never got it. The bridge network reaches `o2-ccdb.internal` fine.
 - **`--ulimit memlock=-1`** and `seccomp=unconfined`, as FairMQ shared memory needs.
-- **One FST at a time:** the container is named `dd-fst`. Stop it with `docker stop dd-fst`; releasing the shared memory can take a minute.
+- **One FST at a time:** the container is named `dd-fst`.
+- **Stopping:** Ctrl-C in the terminal of the run, or `docker stop dd-fst`, sends SIGINT to the DPL workflows and StfBuilder (`fst-dd.sh` is the container's PID 1, which needs its own handler for that). Releasing the shared memory can take a minute; `docker stop` kills everything after 10 s, `docker stop -t 120 dd-fst` waits longer.
+- **A crash does not hang the run:** `fst-dd.sh` sets `FST_TMUX_KILLCHAINS=1`, so 60 s after StfBuilder ends `start_tmux.sh` stops all DPL workflows. Without it, the calibration aggregators wait forever for an end of stream that a crashed reconstruction never sends.
+- **`FST_HOST`:** `dd-run` passes the host's name for the run directory; the container's own hostname is its ID.
 
 ## 5. Checking an O2 build for GPU code
 
