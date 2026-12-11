@@ -1,0 +1,3 @@
+#!/bin/bash
+# Build DataDistribution (development checkout in /opt/alice/DataDistribution) with aliBuild.
+exec o2build DataDistribution "$@"

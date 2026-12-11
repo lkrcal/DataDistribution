@@ -1,0 +1,161 @@
+#!/bin/bash
+# Build a dd-deps image: the DataDistribution dependencies, O2DPG and QualityControl, installed by
+# aliBuild from one alidist commit, downloading from S3 whatever the release builds published.
+#
+# Usage: docker/dd-deps COMMAND [-n] [--hip] [ALIDIST_REF]
+#   plan    list what would be downloaded (reuse) and what would be compiled (build); quick
+#   build   start aliBuild in a detached container (dd-deps-build-TAG); resumable, run it again
+#           after a failure or a reboot and it continues where it stopped
+#   image   copy the finished installation into the image dd-deps:TAG
+#   status  build container, completion, disk use and image of TAG
+#   shell   interactive shell in the build environment of TAG (to debug a failed package)
+#
+#   ALIDIST_REF  commit, branch or tag in the alidist checkout (default HEAD; uncommitted changes
+#                are not used). The commit is copied into deps/TAG/alidist, so the checkout can
+#                change while a build runs.
+#   -n           dry run: print the docker commands instead of running them
+#   --hip        GPU flavour: O2 with HIP for gfx906/gfx908 (MI50/MI100), no CUDA or OpenCL
+#                (ALIBUILD_O2_FORCE_GPU=build ALIBUILD_O2_FORCE_GPU_CUDA=0 ALIBUILD_O2_FORCE_GPU_OPENCL=0)
+#
+#   TAG is alidist-<short hash>, plus -hip for the GPU flavour.
+#   The workspace TOP is the directory containing the DataDistribution checkout (on epn290
+#   /data/lkrcal/alice): alidist in TOP/alidist, installations in TOP/deps/TAG, the shared source
+#   mirror in TOP/deps/mirror, logs in TOP/logs.
+#   Environment: JOBS (default 96), TOP, ALIDIST_SRC (default TOP/alidist), MIRROR
+#   Every docker command is printed (with +) before it runs.
+set -euo pipefail
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit "${1:-1}"; }
+
+DOCKER_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+TOP=${TOP:-$(cd "$DOCKER_DIR/../.." && pwd)}
+ALIDIST_SRC=${ALIDIST_SRC:-$TOP/alidist}
+JOBS=${JOBS:-96}
+BUILDER=dd-builder:slc10
+
+cmd=${1:-}
+case $cmd in ''|-h|--help|help) usage 0 ;; esac
+shift
+hip=0 ref=HEAD nref=0 dry=0
+for a; do
+  case $a in
+    --hip) hip=1 ;;
+    -n|--dry-run) dry=1 ;;
+    -h|--help) usage 0 ;;
+    -*) echo "unknown option: $a" >&2; usage ;;
+    *) ref=$a; nref=$((nref + 1)) ;;
+  esac
+done
+[ $nref -le 1 ] || usage
+
+commit=$(git -C "$ALIDIST_SRC" rev-parse --verify "$ref^{commit}")
+short=$(git -C "$ALIDIST_SRC" rev-parse --short "$commit")
+if [ $hip = 1 ]; then
+  flavour=hip tag=alidist-$short-hip
+  gpu_env="ALIBUILD_O2_FORCE_GPU=build ALIBUILD_O2_FORCE_GPU_CUDA=0 ALIBUILD_O2_FORCE_GPU_OPENCL=0"
+else
+  flavour=cpu tag=alidist-$short gpu_env=""
+fi
+D=$TOP/deps/$tag
+SW=$D/sw
+AD=$D/alidist
+# Bare git mirrors of the sources of every package in the graph, shared by all installations.
+# aliBuild needs the git refs of each package to compute its hash, also for packages it only
+# downloads; it clones a missing mirror from upstream (github.com, gitlab.cern.ch, ...), and
+# without -u/--fetch-repos never contacts upstream again for a package whose mirror exists.
+MIRROR=${MIRROR:-$TOP/deps/mirror}
+NAME=dd-deps-build-$tag
+echo "alidist $commit ($ref), flavour $flavour, image dd-deps:$tag, installation $D" >&2
+
+prepare() {
+  if [ "$ref" = HEAD ] && ! git -C "$ALIDIST_SRC" diff --quiet HEAD; then
+    echo "WARNING: $ALIDIST_SRC has uncommitted changes; only the commit $short is used" >&2
+  fi
+  mkdir -p "$SW/MIRROR" "$MIRROR" "$TOP/logs"
+  if [ ! -d "$AD/.git" ]; then
+    git init -q "$AD"
+    git -C "$AD" fetch -q "$ALIDIST_SRC" "$commit"
+    git -C "$AD" -c advice.detachedHead=false checkout -q --detach "$commit"
+  fi
+  [ "$(git -C "$AD" rev-parse HEAD)" = "$commit" ] || { echo "$AD is not at $commit" >&2; exit 1; }
+  # the GPU flavour belongs to the installation: o2build reads it for every build in this sw/
+  local want
+  want=$(for v in $gpu_env; do echo "export $v"; done)
+  if [ -f "$SW/o2build.env" ]; then
+    [ "$(cat "$SW/o2build.env")" = "$want" ] || { echo "$SW/o2build.env is not the $flavour flavour" >&2; exit 1; }
+  else
+    if [ -n "$want" ]; then printf '%s\n' "$want" > "$SW/o2build.env"; else : > "$SW/o2build.env"; fi
+  fi
+}
+
+# the plain builder image with the installation, alidist and the current o2build mounted
+builder() {
+  show docker run -u "$(id -u):$(id -g)" \
+    -v "$SW:/opt/alice/sw" -v "$MIRROR:/opt/alice/sw/MIRROR" -v "$AD:/opt/alice/alidist" \
+    -v "$TOP/logs:/opt/alice/logs" -v "$DOCKER_DIR/o2build:/usr/local/bin/o2build:ro" \
+    "$@"
+}
+
+# print a command (to the terminal's stderr, also inside pipes), then run it (dry run: only print)
+exec 3>&2
+quote() {
+  local a
+  for a; do
+    case $a in
+      *[!A-Za-z0-9_./:=@%+,-]*) printf " '%s'" "${a//\'/\'\\\'\'}" ;;
+      *) printf ' %s' "$a" ;;
+    esac
+  done
+}
+show() {
+  { printf '+'; quote "$@"; echo; } >&3
+  [ $dry = 1 ] || "$@"
+}
+
+running() { [ -n "$(docker ps -q -f "name=^$NAME\$")" ]; }
+
+case $cmd in
+plan)
+  prepare
+  log=$TOP/logs/$(date +%Y%m%d-%H%M)-dd-deps-plan-$tag.log
+  builder --rm "$BUILDER" o2build DataDistribution O2DPG QualityControl --plan 2>&1 | tee "$log" | grep -E '^(build|reuse) ' >/dev/null \
+    || { [ $dry = 1 ] && exit 0; tail -20 "$log"; echo "plan failed, see $log" >&2; exit 1; }
+  grep -E '^build ' "$log" || true
+  echo "$(grep -c '^reuse ' "$log") packages downloaded or already installed, $(grep -c '^build ' "$log") to compile (listed above). Full plan: $log"
+  ;;
+build)
+  running && { echo "$NAME is already running: docker logs -f $NAME" >&2; exit 1; }
+  prepare
+  rm -f "$SW/.dd-deps-complete"
+  log=/opt/alice/logs/$(date +%Y%m%d-%H%M)-dd-deps-build-$tag.log
+  builder -d --rm --name "$NAME" "$BUILDER" bash -c "set -o pipefail; { o2build DataDistribution --only-deps -j $JOBS && o2build O2DPG QualityControl -j $JOBS && echo $commit > /opt/alice/sw/.dd-deps-complete && echo \"dd-deps build: done\" || { echo \"dd-deps build: FAILED\"; false; }; } 2>&1 | tee $log" > /dev/null
+  [ $dry = 1 ] && exit 0
+  echo "started $NAME, log: $TOP/logs/${log#/opt/alice/logs/}"
+  echo "follow it with: docker logs -f $NAME      (Ctrl-C stops only the following)"
+  ;;
+status)
+  running && echo "build: running ($NAME)" || echo "build: not running"
+  [ -f "$SW/.dd-deps-complete" ] && echo "installation: complete" || echo "installation: not complete"
+  [ -d "$SW" ] && du -sh "$SW" 2>/dev/null | sed 's/^/disk use: /'
+  docker images "dd-deps:$tag" --format 'image: {{.Repository}}:{{.Tag}} {{.ID}} {{.CreatedSince}} {{.Size}}' | grep . || echo "image: none"
+  ls -t "$TOP"/logs/*-dd-deps-build-$tag.log 2>/dev/null | head -1 | sed 's/^/last build log: /'
+  ;;
+shell)
+  prepare
+  builder --rm -it -w /opt/alice "$BUILDER" bash
+  ;;
+image)
+  running && { echo "$NAME is still running" >&2; exit 1; }
+  [ -f "$SW/.dd-deps-complete" ] || { echo "the installation is not complete, run: $0 build $([ $hip = 1 ] && echo '--hip ')$ref" >&2; exit 1; }
+  log=$TOP/logs/$(date +%Y%m%d-%H%M)-dd-deps-image-$tag.log
+  show docker build --progress=plain --build-context alidist="$AD" --build-context sw="$SW" \
+    --build-arg ALIDIST_COMMIT="$commit" --build-arg FLAVOUR=$flavour \
+    --build-arg BUILD_UID="$(id -u)" --build-arg BUILD_GID="$(id -g)" \
+    -t "dd-deps:$tag" -f "$DOCKER_DIR/dd-deps.Dockerfile" "$DOCKER_DIR" 2>&1 | tee "$log"
+  [ $dry = 1 ] && exit 0
+  echo "check: ddbuild --plan in dd-deps:$tag must compile only DataDistribution" >&2
+  docker run --rm "dd-deps:$tag" ddbuild --plan 2>&1 | grep -E '^build ' \
+    | grep -v '^build DataDistribution/' && { echo "WARNING: dd-deps:$tag would still compile more than DataDistribution" >&2; exit 1; }
+  echo "image dd-deps:$tag ready; the build cache holds a copy of the installation, free it with: docker builder prune -f"
+  ;;
+*) usage ;;
+esac

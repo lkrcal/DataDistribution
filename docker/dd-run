@@ -1,0 +1,78 @@
+#!/bin/bash
+# Run a command in a dd-deps (or dd) image with the DataDistribution checkout mounted.
+#
+# Usage: docker/dd-run [-n] [--image IMAGE] [--fst] [-e VAR=VALUE]... [COMMAND [ARGS...]]
+#   COMMAND     default: interactive bash (or docker/fst-dd.sh with --fst)
+#   -n          dry run: print the docker command instead of running it
+#   --image     default: the newest dd-deps image; also DD_IMAGE=...
+#   --fst       run the FST: container dd-fst (one at a time), working directory $TOP/fst,
+#               hugepage tmpfs volume fst-shm as /dev/shm, unlimited memlock
+#   -e VAR=VAL  environment for the container, e.g. -e NTIMEFRAMES=3 -e TFDELAY=200
+#
+# TOP is the directory containing this DataDistribution checkout (on epn290 /data/lkrcal/alice).
+# Mounts:
+#   this DD checkout               -> /opt/alice/DataDistribution (working directory)
+#   DD checkout/build/<image>      -> /opt/alice/DataDistribution/build
+#       one build tree per image: inside the container, the presets' build/debug is
+#       build/<image>/debug on the host, so CMake never mixes dependencies of two images
+#   $TOP/fst -> /fst,  /scratch/fst -> /scratch/fst (read-only)
+#   GPU devices (/dev/kfd, /dev/dri) for images ending in -hip
+set -euo pipefail
+usage() { sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; exit "${1:-1}"; }
+
+DD=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+TOP=${TOP:-$(dirname "$DD")}
+image=${DD_IMAGE:-}
+fst=0 dry=0
+opts=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --image) image=$2; shift 2 ;;
+    --fst) fst=1; shift ;;
+    -n|--dry-run) dry=1; shift ;;
+    -e) opts+=(-e "$2"); shift 2 ;;
+    -h|--help) usage 0 ;;
+    --) shift; break ;;
+    -*) echo "unknown option: $1" >&2; usage ;;
+    *) break ;;
+  esac
+done
+[ -n "$image" ] || image=$(docker images dd-deps --format '{{.Repository}}:{{.Tag}}' | head -1)
+[ -n "$image" ] || { echo "no dd-deps image, build one with docker/dd-deps" >&2; exit 1; }
+docker image inspect "$image" > /dev/null
+
+build=$DD/build/${image//[:\/]/_}
+mkdir -p "$build" "$TOP/fst"
+opts+=(--rm -v "$DD:/opt/alice/DataDistribution" -v "$build:/opt/alice/DataDistribution/build"
+       -v "$TOP/fst:/fst" -v /scratch/fst:/scratch/fst:ro)
+[ -t 0 ] && opts+=(-it)
+case $image in
+  *-hip) opts+=(--device /dev/kfd --device /dev/dri --group-add "$(getent group video | cut -d: -f3)")
+         getent group render > /dev/null && opts+=(--group-add "$(getent group render | cut -d: -f3)") ;;
+esac
+
+if [ $fst = 1 ]; then
+  # tmpfs with transparent hugepages, like the host /dev/shm; docker --tmpfs and --shm-size give
+  # 4 KB pages, which makes the FST shared memory setup take minutes
+  docker volume inspect fst-shm > /dev/null 2>&1 || [ $dry = 1 ] \
+    || docker volume create --driver local --opt type=tmpfs --opt device=tmpfs \
+         --opt o=size=256g,huge=always,nosuid,nodev fst-shm > /dev/null
+  # no --network host: it would share the abstract sockets of DD and DPL with the host
+  opts+=(--name dd-fst -v fst-shm:/dev/shm --ulimit memlock=-1 --security-opt seccomp=unconfined -w /fst)
+  [ $# -gt 0 ] || set -- /opt/alice/DataDistribution/docker/fst-dd.sh
+else
+  opts+=(--shm-size 64g -w /opt/alice/DataDistribution)
+  [ $# -gt 0 ] || set -- bash
+fi
+echo "image $image, DD build tree $build" >&2
+quote() {
+  local a
+  for a; do
+    case $a in
+      *[!A-Za-z0-9_./:=@%+,-]*) printf " '%s'" "${a//\'/\'\\\'\'}" ;;
+      *) printf ' %s' "$a" ;;
+    esac
+  done
+}
+{ printf '+ docker run'; quote "${opts[@]}" "$image" "$@"; echo; } >&2
+[ $dry = 1 ] || exec docker run "${opts[@]}" "$image" "$@"

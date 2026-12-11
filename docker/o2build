@@ -1,0 +1,16 @@
+#!/bin/bash
+# aliBuild with the flags of the published slc10 release builds, so that everything except
+# development packages is downloaded from S3 instead of compiled.
+# Runs with a clean environment, so a loaded alice-dd.sh cannot leak into aliBuild builds.
+# USE_RECC=1: only goes into the hashes of HepMC3/O2/O2Physics; the release builders set it.
+# GPU flavour: /opt/alice/sw/o2build.env (written by dd-deps, empty for CPU only) exports the
+# ALIBUILD_O2_FORCE_GPU* variables. It belongs to the installation, so every build in this sw/
+# uses the same flavour; ALIBUILD_O2_FORCE_GPU* in the caller's environment are passed on too.
+cd /opt/alice
+[ -f /opt/alice/sw/o2build.env ] && . /opt/alice/sw/o2build.env
+gpu_env=$(env | grep '^ALIBUILD_O2_FORCE_GPU' | sort)
+[ -n "$gpu_env" ] && echo "o2build: GPU settings:" $gpu_env >&2
+exec env -i HOME="$HOME" TERM="${TERM:-dumb}" USE_RECC=1 $gpu_env \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  aliBuild build "$@" --defaults o2 -a slc10_x86-64 --no-system \
+  --remote-store https://s3.cern.ch/swift/v1/alibuild-repo

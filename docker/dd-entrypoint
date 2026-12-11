@@ -1,0 +1,4 @@
+#!/bin/bash
+# Load the DD environment, then run the given command (default: bash).
+. /etc/profile.d/alice-dd.sh
+exec "$@"
