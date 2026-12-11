@@ -8,7 +8,7 @@
 #   SHMSIZE and DDSHMSIZE 112 GiB (x 3/2 on MI100 nodes: the same 3 x 168 GiB as the online
 #   shm-manager), double pipeline, RTC, EPN CCDB. MI100 settings and TFDELAY as in fst_run.sh.
 # GPUTYPE=CPU (default): start_tmux.sh outside EPN mode (FST_TMUX_NO_EPN=1), smaller shared memory,
-#   one TF every 90 s (CPU reconstruction takes ~60 s per TF).
+#   1 TF by default, one TF every 90 s (CPU reconstruction takes ~60 s per TF).
 #
 # Both: same dataset, workflow parameters and excluded detectors as fst_run.sh. start_tmux.sh runs
 # two reconstruction workflows (NUMAID 0 and 1, logs dpl_tasks_0/1; a TF goes to one of them),
@@ -35,7 +35,6 @@ export GEN_TOPO_WORKDIR=$WORKDIR/gen_topo
 export ARGS_EXTRA_PROCESS_o2_eve_export_workflow="--disable-write"
 export WORKFLOW_PARAMETERS=${WORKFLOW_PARAMETERS-EVENT_DISPLAY,CALIB,CALIB_LOCAL_AGGREGATOR,CALIB_PROXIES}
 export WORKFLOW_DETECTORS_EXCLUDE=${WORKFLOW_DETECTORS_EXCLUDE-PHS,CPV}
-export NTIMEFRAMES=${NTIMEFRAMES:-3}
 # fst_run.sh: EPNs above epn279 are MI100 nodes; elsewhere ask lspci (start_tmux.sh refuses to run
 # on an MI100 without EPN_NODE_MI100=1)
 if [ -z "${EPN_NODE_MI100:-}" ]; then
@@ -49,14 +48,14 @@ export EPN_NODE_MI100
 
 export GPUTYPE=${GPUTYPE:-CPU}
 if [ "$GPUTYPE" = CPU ]; then
-  export FST_TMUX_NO_EPN=1 TFDELAY=${TFDELAY:-90}
+  export FST_TMUX_NO_EPN=1 NTIMEFRAMES=${NTIMEFRAMES:-1} TFDELAY=${TFDELAY:-90}
   export SHMSIZE=${SHMSIZE:-$((128 << 30))} DDSHMSIZE=${DDSHMSIZE:-$((32 << 10))}
   # in EPN mode start_tmux.sh sets the CCDB itself
   export DPL_CONDITION_BACKEND=${DPL_CONDITION_BACKEND:-http://o2-ccdb.internal}
   export ALL_EXTRA_CONFIG="${ALL_EXTRA_CONFIG:-};NameConf.mCCDBServer=${DPL_CONDITION_BACKEND};"
   export GEN_TOPO_QC_OVERRIDE_CCDB_SERVER=${DPL_CONDITION_BACKEND}
 else
-  export FULL_MI100_SERIALIZATION=1
+  export FULL_MI100_SERIALIZATION=1 NTIMEFRAMES=${NTIMEFRAMES:-3}
   if [ "$EPN_NODE_MI100" = 1 ]; then
     export TFDELAY=${TFDELAY:-2.3}
     # fst_run.sh sets GPU_proc.amdMI100SerializationWorkaround=1 for its O2PDPSuite; O2 removed the

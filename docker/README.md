@@ -222,49 +222,55 @@ docker rm dd-build-$TAG
 ## 4. FST
 
 ```bash
-DataDistribution/docker/dd-run --fst                                        # 1 TF, CPU, StfBuilder from build/debug
-DataDistribution/docker/dd-run --fst -e NTIMEFRAMES=3 -e TFDELAY=200        # more TFs
-DataDistribution/docker/dd-run --fst -e DD_PRESET=relwithdebinfo            # StfBuilder from build/relwithdebinfo
-DataDistribution/docker/dd-run --image dd-deps:<tag>-hip --fst -e GPUTYPE=HIP -e NTIMEFRAMES=3 -e TFDELAY=30   # on the GPUs
+DataDistribution/docker/dd-run --image dd-deps:<tag>-hip --fst -e GPUTYPE=HIP -e NTIMEFRAMES=10   # on the GPUs, as on an EPN
+DataDistribution/docker/dd-run --fst                                         # CPU, 1 TF
+DataDistribution/docker/dd-run --fst -e NTIMEFRAMES=3 -e TFDELAY=200         # CPU, more TFs
+DataDistribution/docker/dd-run --fst -e DD_PRESET=debug                      # StfBuilder from build/debug
 ```
 
-**Before the first run, build DD with the debug preset in the same image:** the FST takes `StfBuilder` from that image's build tree.
+**Before the first run, build DD with the relwithdebinfo preset in the same image** (section 3): the FST takes `StfBuilder` from that image's build tree, optimized like the aliBuild package on the EPNs.
 
-`docker/fst-dd.sh` mirrors the EPN configuration in `/tools/epn-tools/fst_run.sh`: the dataset `/scratch/fst/fst-2025-09-24`, `WORKFLOW_PARAMETERS=EVENT_DISPLAY,CALIB,CALIB_LOCAL_AGGREGATOR,CALIB_PROXIES`, `WORKFLOW_DETECTORS_EXCLUDE=PHS,CPV`, and the CCDB `http://o2-ccdb.internal`. It differs in two ways:
+**GPU (`GPUTYPE=HIP`):** the configuration of `/tools/epn-tools/fst_run.sh`, the EPN software validation. `start_tmux.sh` runs in EPN mode with its own defaults, as on an EPN:
+- 4 GPUs per NUMA domain, two reconstruction workflows, GPU memory pool `GPUMEMSIZE` 24 GiB, double pipeline, RTC (runtime compilation of the GPU code, the first minute of a run), CCDB `http://o2-ccdb.internal`;
+- shared memory: on MI100 nodes (`EPN_NODE_MI100=1`, epn280 and up, set by the script) 168 GiB per reconstruction workflow and 168 GiB for StfBuilder, the same as the online `shm-manager.service`;
+- from `fst_run.sh`: `TFDELAY` 2.3 s on MI100 (3.1 s on MI50), `FULL_MI100_SERIALIZATION=1`, the dataset `/scratch/fst/fst-2025-09-24`, `WORKFLOW_PARAMETERS=EVENT_DISPLAY,CALIB,CALIB_LOCAL_AGGREGATOR,CALIB_PROXIES`, `WORKFLOW_DETECTORS_EXCLUDE=PHS,CPV`, `SEVERITY=error`;
+- `GPU_proc.amdMI100SerializationWorkaround=1` from `fst_run.sh` only when the O2 still has it: O2 removed it on 2025-12-03 (4b0f130b0) and aborts on an unknown key;
+- differences to `fst_run.sh`: O2 from the image instead of `module load O2PDPSuite/epn-...`, StfBuilder from the DD build, and fewer TFs (`fst_run.sh` sends 1024).
 
-| | `fst-dd.sh` | EPN `fst_run.sh` |
-|---|---|---|
-| reconstruction | CPU by default (`GPUTYPE=HIP` needs a `-hip` image) | HIP, all GPUs |
-| O2 | from the image | the module `O2PDPSuite/epn-...` |
+**CPU (default):** `start_tmux.sh` outside EPN mode (`FST_TMUX_NO_EPN=1`), 128 GiB per workflow, 32 GiB for StfBuilder, one TF every 90 s.
 
 **Variables** (set with `-e VAR=VALUE`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NTIMEFRAMES` | `1` | TFs DD sends. `fst_run.sh` uses 1024; O2DPG's default is -1, endless |
-| `TFDELAY` | `90` | seconds between TFs, and before the end of stream. CPU reconstruction takes ~60 s per TF; with too short a delay the TF arrives after the end of stream and `Processed 0 TFs` |
-| `DD_PRESET` / `DD_BUILD_DIR` | `debug` / `build/$DD_PRESET` | where `StfBuilder` comes from |
 | `GPUTYPE` | `CPU` | `HIP` with a `-hip` image |
-| `SEVERITY` | `info` | `fst_run.sh` uses `error`, which hides the timing lines |
-| `DATASET_PATH`, `SHMSIZE`, `DDSHMSIZE`, `WORKFLOW_PARAMETERS`, `WORKFLOW_DETECTORS_EXCLUDE` | as in the script | |
+| `NTIMEFRAMES` | `3` (GPU), `1` (CPU) | TFs StfBuilder sends; each goes to one of the GPUs |
+| `TFDELAY` | `2.3` (MI100), `3.1` (MI50), `90` (CPU) | seconds between TFs. On CPU the reconstruction takes ~60 s per TF; with too short a delay the TF arrives after the end of stream |
+| `DD_PRESET` / `DD_BUILD_DIR` | `relwithdebinfo` / `build/$DD_PRESET` | where `StfBuilder` comes from |
+| `SEVERITY` | `error` | as `fst_run.sh`; the GPU reconstruction times are printed anyway |
+| `FST_START_TIMEOUT`, `FST_DRAIN_TIMEOUT` | `600` | watchdog, below |
+| `DATASET_PATH`, `WORKFLOW_PARAMETERS`, `WORKFLOW_DETECTORS_EXCLUDE`, `EPN_NODE_MI100`, and the O2 variables (`GPUMEMSIZE`, `SHMSIZE`, `CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow`, ...) | | passed on to `start_tmux.sh` |
 
 **Results:**
-- Each run writes `fst/<host>_<dataset>_<date>/`.
-- The logs: `dpl_tasks_0.log` and `dpl_tasks_1.log` are the two reconstruction workflows (`NUMAID` 0 and 1; each TF goes to one of them, so one log can show `Processed 0 TFs` while the other has the TF), `dpl_tasks_2.log` is StfBuilder, and `dpl_tasks_3_*.log` are the calibration aggregators.
-- At the end the script prints the reconstruction times from both workflows and `FST run OK`, or `FST run FAILED` with the logs that have a crash or a `SEVERE` error; then the container exits with 1.
-- Reference, 1 TF on CPU: its-tracker 8 s, TPC reconstruction 53 s, 217 s in total (2026-12-04, `dd-deps:alidist-b5e91ff7d`); its-tracker 7.5 s, TPC reconstruction 65 s (2026-12-11, `dd-deps:alidist-c36718dc9-hip`, O2 daily-20261211).
+- Each run writes `fst/<host>_<dataset>_<date>/`: `dpl_tasks_0.log` and `dpl_tasks_1.log` are the two reconstruction workflows (`NUMAID` 0 and 1), `dpl_tasks_2.log` is StfBuilder, `dpl_tasks_3_*.log` are the calibration aggregators.
+- At the end the script prints the reconstruction time of every TF, the TFs sent and reconstructed, and the peak shared memory use, then `FST run OK`, or `FST run FAILED` with the reasons and the first errors (container exit code 1). A run is OK only with no crash or `SEVERE` error, all `NTIMEFRAMES` TFs sent, and every sent TF reconstructed.
+- Reference, GPU, epn290 (MI100), O2 daily-20261211: **fails**, every TF: `Memory pool size exceeded (gpu) (TPCMergerRebuild: 36640220800 > 25264783360)`. The TPC track rebuild in the merger (`GPU_rec_tpc.rebuildTrackInFit`, on by default, also in synchronous mode) is new since O2 daily-20261116 (the EPN suite epn-20261113 has no `TPCMergerRebuild`) and needs 36.6 GB per TF of this dataset, more than the 24 GiB pool of an MI100. As a diagnostic only, with `-e 'CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow=GPU_rec_tpc.rebuildTrackInFit=0;'`, the runs pass: 14-20 s GPU reconstruction time per TF (wall), 505 GiB peak shared memory (2026-12-12).
+- Reference, 1 TF on CPU: its-tracker 7.5 s, TPC reconstruction 65 s (2026-12-11, O2 daily-20261211).
 
 **What `--fst` sets up, and why:**
-- **`/dev/shm`:** the docker volume `fst-shm`, a tmpfs with transparent hugepages like the host's, 512 GB (`FST_SHM_SIZE`). `--shm-size` and `--tmpfs` give 4 KB pages; the shared memory setup then takes minutes, and StfBuilder can time out before DPL is ready.
-  - **Size:** with `GPUTYPE=HIP` both reconstruction workflows register their whole 128 GB segment with the GPU, which writes all of it, plus 32 GB for StfBuilder. The first HIP run on 2026-12-11 with 256 GB filled the volume: `Bus error` in StfBuilder and `Error registering memory for GPU`.
+- **`/dev/shm`:** the docker volume `fst-shm`, a tmpfs with transparent hugepages like the host's, 512 GiB (`FST_SHM_SIZE`). `--shm-size` and `--tmpfs` give 4 KB pages; the shared memory setup then takes minutes, and StfBuilder can time out before DPL is ready.
+  - **Size:** on the GPUs the reconstruction workflows lock their whole segment and StfBuilder's region is registered with the GPUs, so all of it is written: 3 x 168 GiB on an MI100 node, 505 GiB measured. The CPU FST needs much less. 256 GiB was too small already with smaller segments (`Bus error` in StfBuilder, `Error registering memory for GPU`).
   - **RAM:** the volume uses RAM for what is in it. DPL leaves its segments behind, so `fst-dd.sh` deletes `/dev/shm/*fmq*` at the end of a run (`start_tmux.sh` also does at the start).
   - **Changing the size:** a volume keeps the size it was created with, and `dd-run` refuses to use one of another size: `docker volume rm fst-shm` with no FST running, and the next `--fst` creates it again.
 - **No `--network host`:** it shares the abstract unix sockets between DD and DPL (`@stfb-to-dpl`) with the whole host. The 2026-12-08 run with it sent the TF, but the readout proxy never got it. The bridge network reaches `o2-ccdb.internal` fine.
-- **`--ulimit memlock=-1`** and `seccomp=unconfined`, as FairMQ shared memory needs.
+- **`--ulimit memlock=-1`** and `seccomp=unconfined`, as FairMQ shared memory and `numactl` need.
 - **One FST at a time:** the container is named `dd-fst`.
-- **Stopping:** Ctrl-C in the terminal of the run, or `docker stop dd-fst`, sends SIGINT to the DPL workflows and StfBuilder (`fst-dd.sh` is the container's PID 1, which needs its own handler for that). Releasing the shared memory can take a minute; `docker stop` kills everything after 10 s, `docker stop -t 120 dd-fst` waits longer.
-- **A crash does not hang the run:** `fst-dd.sh` sets `FST_TMUX_KILLCHAINS=1`, so 60 s after StfBuilder ends `start_tmux.sh` stops all DPL workflows. Without it, the calibration aggregators wait forever for an end of stream that a crashed reconstruction never sends.
-- **`FST_HOST`:** `dd-run` passes the host's name for the run directory; the container's own hostname is its ID.
+- **Stopping:** Ctrl-C in the terminal of the run, or `docker stop -t 120 dd-fst`, sends SIGINT to the DPL workflows and StfBuilder (`fst-dd.sh` is the container's PID 1, which needs its own handler for that). Plain `docker stop` kills everything after 10 s.
+- **Watchdog, so that a broken run does not hang:** the run is stopped when a reconstruction workflow crashed, when StfBuilder did not start within `FST_START_TIMEOUT`, or when the workflows still run `FST_DRAIN_TIMEOUT` after StfBuilder ended. Stopping escalates: SIGINT to the DPL drivers, after 60 s SIGTERM to their processes, after 60 s more SIGKILL, and SIGKILL to a StfBuilder that has not ended 30 s later. Why each step:
+  - after a reconstruction crash the calibration aggregators wait forever for its end of stream, and their DPL drivers stop on SIGINT only once their processes did; SIGTERM ends those processes;
+  - StfBuilder sends to DPL without a timeout (`StfToDplAdapter::sendToDpl`, `mChan.Send(mMessages)`); when the receiving workflow is gone the send never returns, and `StfBuilderDevice::ResetTask()` waits for the output thread forever, on SIGINT and SIGTERM alike (seen with DD v1.6.11 on 2026-12-12);
+  - `start_tmux.sh`'s own `FST_TMUX_KILLCHAINS` stops the workflows 60 s after StfBuilder ended, which can be before the GPUs have reconstructed the queued TFs.
+- **`FST_HOST`:** `dd-run` passes the host's name for the run directory and the MI100 detection; the container's own hostname is its ID.
 
 ## 5. Checking an O2 build for GPU code
 
