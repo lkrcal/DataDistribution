@@ -13,9 +13,12 @@
 # Both: same dataset, workflow parameters and excluded detectors as fst_run.sh. start_tmux.sh runs
 # two reconstruction workflows (NUMAID 0 and 1, logs dpl_tasks_0/1; a TF goes to one of them),
 # StfBuilder (dpl_tasks_2) and the calibration aggregators (dpl_tasks_3_*).
-# StfBuilder comes from the DD CMake build: build/$DD_PRESET (default debug), or DD_BUILD_DIR
-# relative to the DD checkout.
-export PATH=/opt/alice/DataDistribution/${DD_BUILD_DIR:-build/${DD_PRESET:-debug}}/bin:$PATH
+# StfBuilder comes from the DD CMake build: build/$DD_PRESET, default relwithdebinfo (optimized, like
+# the aliBuild package on the EPNs; DD_PRESET=debug for the debug build), or DD_BUILD_DIR relative to
+# the DD checkout.
+bin=/opt/alice/DataDistribution/${DD_BUILD_DIR:-build/${DD_PRESET:-relwithdebinfo}}/bin
+[ -x $bin/StfBuilder ] || { echo "no $bin/StfBuilder: build it first, e.g. cmake --preset relwithdebinfo && cmake --build --preset relwithdebinfo"; exit 1; }
+export PATH=$bin:$PATH
 echo "StfBuilder: $(which StfBuilder)"
 
 DATASET_PATH=${DATASET_PATH:-/scratch/fst/fst-2025-09-24}
