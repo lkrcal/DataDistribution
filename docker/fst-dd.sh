@@ -77,44 +77,59 @@ stop() {
   pkill -INT -f 'o2-dpl-run --session'
   pkill -INT -x StfBuilder
 }
-# A DPL driver stops on SIGINT only after its processes did; a process waiting for an end of stream
-# that will not come (the calibration proxies after a reconstruction crash) does not. SIGTERM to the
-# processes of the workflows ends them, and their drivers with them; SIGKILL what is left after that.
+trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; stop' INT TERM
+
+# wait_gone SECONDS PGREP_ARGS...: true when no process matches within SECONDS
+wait_gone() {
+  local s=$1 t; shift
+  for ((t = 0; t < s; t += 5)); do pgrep "$@" > /dev/null || return 0; sleep 5; done
+  ! pgrep "$@" > /dev/null
+}
+# Stopping a broken run. A DPL driver stops on SIGINT only once its processes did, and a process
+# waiting for an end of stream that will not come (the calibration proxies after a reconstruction
+# crash) does not: SIGTERM to the processes of the workflows ends them and their drivers, SIGKILL what
+# is left. StfBuilder blocks in its send to DPL (no timeout) when the receiver is gone, and its
+# ResetTask() waits for that send forever: SIGKILL it.
 stop_hard() {
   stop
-  local t
-  for t in $(seq 12); do pgrep -f 'o2-dpl-run --session' > /dev/null || return; sleep 5; done
-  echo "fst-dd: SIGTERM to the processes of the DPL workflows"
-  for p in $(pgrep -f 'o2-dpl-run --session'); do pkill -TERM -P $p; done
-  for t in $(seq 12); do pgrep -f 'o2-dpl-run --session' > /dev/null || return; sleep 5; done
-  echo "fst-dd: SIGKILL to the DPL workflows"
-  for p in $(pgrep -f 'o2-dpl-run --session'); do pkill -KILL -P $p; kill -KILL $p; done
+  if ! wait_gone 60 -f 'o2-dpl-run --session'; then
+    echo "fst-dd: SIGTERM to the processes of the DPL workflows"
+    for p in $(pgrep -f 'o2-dpl-run --session'); do pkill -TERM -P $p; done
+    if ! wait_gone 60 -f 'o2-dpl-run --session'; then
+      echo "fst-dd: SIGKILL to the DPL workflows"
+      for p in $(pgrep -f 'o2-dpl-run --session'); do pkill -KILL -P $p; kill -KILL $p; done
+    fi
+  fi
+  wait_gone 30 -x StfBuilder || { echo "fst-dd: SIGKILL to StfBuilder"; pkill -KILL -x StfBuilder; }
 }
-trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; stop' INT TERM
 
 $O2_ROOT/prodtests/full-system-test/start_tmux.sh dd &
 fst=$!
 
 # Watchdog. Normally the workflows end by themselves, after the end of stream from StfBuilder. When a
 # process crashed they may wait forever (the calibration aggregators wait for the end of stream of
-# every reconstruction workflow). start_tmux.sh's FST_TMUX_KILLCHAINS stops them 60 s after StfBuilder
-# ends, which can be before the GPUs have worked off the queued TFs; here: FST_DRAIN_TIMEOUT
-# (default 600 s) after StfBuilder ended, or FST_START_TIMEOUT (default 600 s) when it never started.
-# The peak of the shared memory use is recorded on the way.
-peak=0
+# every reconstruction workflow); start_tmux.sh's FST_TMUX_KILLCHAINS would stop them 60 s after
+# StfBuilder ends, which can be before the GPUs have worked off the queued TFs. Here the run is
+# stopped when a reconstruction workflow crashed, when StfBuilder did not start within
+# FST_START_TIMEOUT (default 600 s), or when the workflows are still running FST_DRAIN_TIMEOUT
+# (default 600 s) after StfBuilder ended. Records the peak of the shared memory use.
 watchdog() {
-  local t=0 used
-  sample() { used=$(df -B1M --output=used /dev/shm | tail -1); [ $used -gt $peak ] && peak=$used; echo $peak > $WORKDIR/.shm_peak_mb; }
-  while ! pgrep -x StfBuilder > /dev/null; do
-    kill -0 $fst 2> /dev/null || return
-    [ $t -ge ${FST_START_TIMEOUT:-600} ] && { echo "fst-dd: StfBuilder did not start in $t s, stopping" | tee $WORKDIR/.watchdog; stop_hard; return; }
-    sample; sleep 5; t=$((t + 5))
-  done
-  while pgrep -x StfBuilder > /dev/null; do sample; sleep 5; done
-  t=0
-  while pgrep -f 'o2-dpl-run --session' > /dev/null; do
-    [ $t -ge ${FST_DRAIN_TIMEOUT:-600} ] && { echo "fst-dd: DPL workflows still running $t s after StfBuilder ended, stopping them" | tee $WORKDIR/.watchdog; stop_hard; return; }
-    sample; sleep 5; t=$((t + 5))
+  local t=0 phase=start peak=0 used
+  abort() { echo "fst-dd: $1, stopping the run" | tee $WORKDIR/.watchdog; stop_hard; }
+  while kill -0 $fst 2> /dev/null; do
+    used=$(df -B1M --output=used /dev/shm | tail -1)
+    [ $used -gt $peak ] && { peak=$used; echo $peak > $WORKDIR/.shm_peak_mb; }
+    if grep -qE "Workflow crashed|SEVERE" $WORKDIR/dpl_tasks_[01].log 2> /dev/null; then
+      abort "a reconstruction workflow crashed"; return
+    fi
+    case $phase in
+      start) if pgrep -x StfBuilder > /dev/null; then phase=running
+             elif [ $t -ge ${FST_START_TIMEOUT:-600} ]; then abort "StfBuilder did not start in $t s"; return; fi ;;
+      running) pgrep -x StfBuilder > /dev/null || { phase=drain; t=0; } ;;
+      drain) pgrep -f 'o2-dpl-run --session' > /dev/null || return
+             [ $t -ge ${FST_DRAIN_TIMEOUT:-600} ] && { abort "DPL workflows still running $t s after StfBuilder ended"; return; } ;;
+    esac
+    sleep 5; t=$((t + 5))
   done
 }
 watchdog &
