@@ -7,7 +7,7 @@ ARG FLAVOUR
 ARG BUILD_UID
 ARG BUILD_GID
 LABEL alidist.commit=$ALIDIST_COMMIT dd-deps.flavour=$FLAVOUR
-COPY o2build ddbuild dd-entrypoint /usr/local/bin/
+COPY o2build ddbuild dd-entrypoint recc /usr/local/bin/
 COPY alice-dd.sh /etc/profile.d/alice-dd.sh
 # small root-owned step: git config, then hand /opt/alice (only home/ so far) to the build user
 RUN git config --system --add safe.directory "*" && chown -R $BUILD_UID:$BUILD_GID /opt/alice

@@ -1,0 +1,41 @@
+#!/bin/bash
+# Report aliBuild progress: which packages are compiling, for how long, and how many are installed.
+# aliBuild without a terminal (as in the detached dd-deps build container) prints nothing while a
+# package builds, only its per-package log BUILD/<package>-latest/log grows. This watches those logs.
+#
+# Usage: build-progress [SW]       (default /opt/alice/sw); runs until killed
+#   A line is printed when a package starts or stops compiling, and every PROGRESS_EVERY seconds
+#   (default 600) while something compiles. Checks every PROGRESS_POLL seconds (default 30).
+SW=${1:-/opt/alice/sw}
+EVERY=${PROGRESS_EVERY:-600}
+POLL=${PROGRESS_POLL:-30}
+declare -A since
+last=0 prev=
+while sleep "$POLL"; do
+  now=$(date +%s)
+  active=()
+  for link in "$SW"/BUILD/*-latest; do
+    [ -f "$link/log" ] || continue
+    pkg=${link##*/}; pkg=${pkg%-latest}
+    # a log written to in the last two polls belongs to a package that is compiling
+    if [ $((now - $(stat -c %Y "$link/log"))) -le $((2 * POLL)) ]; then
+      active+=("$pkg")
+      [ -n "${since[$pkg]:-}" ] || since[$pkg]=$now
+    else
+      unset "since[$pkg]"
+    fi
+  done
+  cur="${active[*]}"
+  [ "$cur" != "$prev" ] || { [ -n "$cur" ] && [ $((now - last)) -ge "$EVERY" ]; } || continue
+  installed=$(find "$SW"/slc10_x86-64 -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l)
+  if [ ${#active[@]} -eq 0 ]; then
+    msg="nothing compiling (downloading, installing or between packages)"
+  else
+    msg=compiling
+    for pkg in "${active[@]}"; do
+      msg+=" $pkg ($(( (now - since[$pkg]) / 60 )) min, log $(wc -l < "$SW/BUILD/$pkg-latest/log") lines)"
+    done
+  fi
+  echo "$(date '+%F %T') build-progress: $msg; $installed packages installed"
+  prev=$cur last=$now
+done

@@ -2,7 +2,7 @@
 # Build a dd-deps image: the DataDistribution dependencies, O2DPG and QualityControl, installed by
 # aliBuild from one alidist commit, downloading from S3 whatever the release builds published.
 #
-# Usage: docker/dd-deps COMMAND [-n] [--hip] [ALIDIST_REF]
+# Usage: docker/dd-deps COMMAND [-n] [-q] [--hip] [ALIDIST_DIR]
 #   plan    list what would be downloaded (reuse) and what would be compiled (build); quick
 #   build   start aliBuild in a detached container (dd-deps-build-TAG); resumable, run it again
 #           after a failure or a reboot and it continues where it stopped
@@ -10,45 +10,60 @@
 #   status  build container, completion, disk use and image of TAG
 #   shell   interactive shell in the build environment of TAG (to debug a failed package)
 #
-#   ALIDIST_REF  commit, branch or tag in the alidist checkout (default HEAD; uncommitted changes
-#                are not used). The commit is copied into deps/TAG/alidist, so the checkout can
-#                change while a build runs.
+#   ALIDIST_DIR  the alidist checkout to build from, mounted as it is: a directory, or a name in
+#                TOP (default TOP/alidist). Use one git worktree per base, e.g.
+#                  git -C alidist worktree add ../alidist-6448 dd-ucx-6448
+#                The installation belongs to the worktree's HEAD commit. build and image refuse
+#                uncommitted or untracked changes; don't commit or switch branches in the
+#                worktree while its build runs (the build checks at its end).
 #   -n           dry run: print the docker commands instead of running them
+#   -q           build: don't stream the compiler output of every package (aliBuild --debug) to
+#                the build log and docker logs; only aliBuild's summary and the progress lines
 #   --hip        GPU flavour: O2 with HIP for gfx906/gfx908 (MI50/MI100), no CUDA or OpenCL
 #                (ALIBUILD_O2_FORCE_GPU=build ALIBUILD_O2_FORCE_GPU_CUDA=0 ALIBUILD_O2_FORCE_GPU_OPENCL=0)
 #
-#   TAG is alidist-<short hash>, plus -hip for the GPU flavour.
+#   TAG is alidist-<short hash of HEAD>, plus -hip for the GPU flavour.
 #   The workspace TOP is the directory containing the DataDistribution checkout (on epn290
-#   /data/lkrcal/alice): alidist in TOP/alidist, installations in TOP/deps/TAG, the shared source
-#   mirror in TOP/deps/mirror, logs in TOP/logs.
-#   Environment: JOBS (default 96), TOP, ALIDIST_SRC (default TOP/alidist), MIRROR
+#   /data/lkrcal/alice): alidist worktrees in TOP, installations in TOP/deps/TAG, the shared
+#   source mirror in TOP/deps/mirror, logs in TOP/logs.
+#   Environment: JOBS (default 96), TOP, MIRROR
 #   Every docker command is printed (with +) before it runs.
 set -euo pipefail
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit "${1:-1}"; }
 
 DOCKER_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 TOP=${TOP:-$(cd "$DOCKER_DIR/../.." && pwd)}
-ALIDIST_SRC=${ALIDIST_SRC:-$TOP/alidist}
 JOBS=${JOBS:-96}
 BUILDER=dd-builder:slc10
 
 cmd=${1:-}
 case $cmd in ''|-h|--help|help) usage 0 ;; esac
 shift
-hip=0 ref=HEAD nref=0 dry=0
+hip=0 adir=$TOP/alidist nargs=0 dry=0 quiet=0
 for a; do
   case $a in
     --hip) hip=1 ;;
     -n|--dry-run) dry=1 ;;
+    -q|--quiet) quiet=1 ;;
     -h|--help) usage 0 ;;
     -*) echo "unknown option: $a" >&2; usage ;;
-    *) ref=$a; nref=$((nref + 1)) ;;
+    *) adir=$a; nargs=$((nargs + 1)) ;;
   esac
 done
-[ $nref -le 1 ] || usage
-
-commit=$(git -C "$ALIDIST_SRC" rev-parse --verify "$ref^{commit}")
-short=$(git -C "$ALIDIST_SRC" rev-parse --short "$commit")
+[ $nargs -le 1 ] || usage
+[ -d "$adir" ] || [ ! -d "$TOP/$adir" ] || adir=$TOP/$adir
+if [ ! -d "$adir" ] || ! git -C "$adir" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+  echo "$adir is not an alidist checkout. dd-deps takes a directory, not a branch: make a worktree with" >&2
+  echo "  git -C $TOP/alidist worktree add $TOP/alidist-NAME BRANCH" >&2
+  exit 1
+fi
+AD=$(cd "$adir" && git rev-parse --show-toplevel)
+# a worktree's .git is a file pointing into the main checkout's .git: mount that too, at the same path
+GITDIR=$(cd "$AD" && cd "$(git rev-parse --git-common-dir)" && pwd)
+case $GITDIR in "$AD"/*) GITDIR= ;; esac
+commit=$(git -C "$AD" rev-parse HEAD)
+short=$(git -C "$AD" rev-parse --short HEAD)
+branch=$(git -C "$AD" symbolic-ref -q --short HEAD || echo detached)
 if [ $hip = 1 ]; then
   flavour=hip tag=alidist-$short-hip
   gpu_env="ALIBUILD_O2_FORCE_GPU=build ALIBUILD_O2_FORCE_GPU_CUDA=0 ALIBUILD_O2_FORCE_GPU_OPENCL=0"
@@ -57,26 +72,26 @@ else
 fi
 D=$TOP/deps/$tag
 SW=$D/sw
-AD=$D/alidist
 # Bare git mirrors of the sources of every package in the graph, shared by all installations.
 # aliBuild needs the git refs of each package to compute its hash, also for packages it only
 # downloads; it clones a missing mirror from upstream (github.com, gitlab.cern.ch, ...), and
 # without -u/--fetch-repos never contacts upstream again for a package whose mirror exists.
 MIRROR=${MIRROR:-$TOP/deps/mirror}
 NAME=dd-deps-build-$tag
-echo "alidist $commit ($ref), flavour $flavour, image dd-deps:$tag, installation $D" >&2
+echo "alidist $AD at $commit ($branch), flavour $flavour, image dd-deps:$tag, installation $D" >&2
+
+# aliBuild reads every recipe in the directory, untracked files included
+dirty() { [ -n "$(git -C "$AD" status --porcelain)" ]; }
+require_clean() {
+  dirty || return 0
+  git -C "$AD" status --short >&2
+  echo "$AD has uncommitted or untracked changes (above): commit or remove them, the installation is tagged with HEAD" >&2
+  exit 1
+}
 
 prepare() {
-  if [ "$ref" = HEAD ] && ! git -C "$ALIDIST_SRC" diff --quiet HEAD; then
-    echo "WARNING: $ALIDIST_SRC has uncommitted changes; only the commit $short is used" >&2
-  fi
+  dirty && echo "WARNING: $AD has uncommitted or untracked changes; they are used, but the tag is HEAD $short" >&2
   mkdir -p "$SW/MIRROR" "$MIRROR" "$TOP/logs"
-  if [ ! -d "$AD/.git" ]; then
-    git init -q "$AD"
-    git -C "$AD" fetch -q "$ALIDIST_SRC" "$commit"
-    git -C "$AD" -c advice.detachedHead=false checkout -q --detach "$commit"
-  fi
-  [ "$(git -C "$AD" rev-parse HEAD)" = "$commit" ] || { echo "$AD is not at $commit" >&2; exit 1; }
   # the GPU flavour belongs to the installation: o2build reads it for every build in this sw/
   local want
   want=$(for v in $gpu_env; do echo "export $v"; done)
@@ -91,7 +106,10 @@ prepare() {
 builder() {
   show docker run -u "$(id -u):$(id -g)" \
     -v "$SW:/opt/alice/sw" -v "$MIRROR:/opt/alice/sw/MIRROR" -v "$AD:/opt/alice/alidist" \
+    ${GITDIR:+-v "$GITDIR:$GITDIR"} \
     -v "$TOP/logs:/opt/alice/logs" -v "$DOCKER_DIR/o2build:/usr/local/bin/o2build:ro" \
+    -v "$DOCKER_DIR/build-progress:/usr/local/bin/build-progress:ro" \
+    -v "$DOCKER_DIR/recc:/usr/local/bin/recc:ro" \
     "$@"
 }
 
@@ -124,15 +142,21 @@ plan)
   ;;
 build)
   running && { echo "$NAME is already running: docker logs -f $NAME" >&2; exit 1; }
+  require_clean
   prepare
   rm -f "$SW/.dd-deps-complete"
   log=/opt/alice/logs/$(date +%Y%m%d-%H%M)-dd-deps-build-$tag.log
-  builder -d --rm --name "$NAME" "$BUILDER" bash -c "set -o pipefail; { o2build DataDistribution --only-deps -j $JOBS && o2build O2DPG QualityControl -j $JOBS && echo $commit > /opt/alice/sw/.dd-deps-complete && echo \"dd-deps build: done\" || { echo \"dd-deps build: FAILED\"; false; }; } 2>&1 | tee $log" > /dev/null
+  # without a terminal, aliBuild shows a package's build output only with --debug
+  debug=--debug; [ $quiet = 1 ] && debug=
+  # at the end, alidist must still be at the commit the build started from, without changes
+  unchanged="{ test \"\$(git -C /opt/alice/alidist rev-parse HEAD)\" = $commit && test -z \"\$(git -C /opt/alice/alidist status --porcelain)\" || { echo \"dd-deps build: alidist changed during the build, run it again\"; false; }; }"
+  builder -d --rm --name "$NAME" "$BUILDER" bash -c "set -o pipefail; { build-progress & progress=\$!; o2build DataDistribution --only-deps -j $JOBS $debug && o2build O2DPG QualityControl -j $JOBS $debug && $unchanged && echo $commit > /opt/alice/sw/.dd-deps-complete && echo \"dd-deps build: done\" || { echo \"dd-deps build: FAILED\"; false; }; rc=\$?; kill \$progress; exit \$rc; } 2>&1 | tee $log" > /dev/null
   [ $dry = 1 ] && exit 0
   echo "started $NAME, log: $TOP/logs/${log#/opt/alice/logs/}"
   echo "follow it with: docker logs -f $NAME      (Ctrl-C stops only the following)"
   ;;
 status)
+  echo "alidist: $AD at $short ($branch)$(dirty && echo ', with uncommitted or untracked changes')"
   running && echo "build: running ($NAME)" || echo "build: not running"
   [ -f "$SW/.dd-deps-complete" ] && echo "installation: complete" || echo "installation: not complete"
   [ -d "$SW" ] && du -sh "$SW" 2>/dev/null | sed 's/^/disk use: /'
@@ -145,9 +169,17 @@ shell)
   ;;
 image)
   running && { echo "$NAME is still running" >&2; exit 1; }
-  [ -f "$SW/.dd-deps-complete" ] || { echo "the installation is not complete, run: $0 build $([ $hip = 1 ] && echo '--hip ')$ref" >&2; exit 1; }
+  [ -f "$SW/.dd-deps-complete" ] || { echo "the installation is not complete, run: $0 build $([ $hip = 1 ] && echo '--hip ')$AD" >&2; exit 1; }
+  require_clean
   log=$TOP/logs/$(date +%Y%m%d-%H%M)-dd-deps-image-$tag.log
-  show docker build --progress=plain --build-context alidist="$AD" --build-context sw="$SW" \
+  # the image gets a standalone clone of the commit: a worktree's .git points to the host
+  snap=$D/alidist-image
+  rm -rf "$snap"
+  git init -q "$snap"
+  git -C "$snap" fetch -q "$AD" "$commit"
+  git -C "$snap" -c advice.detachedHead=false checkout -q --detach "$commit"
+  trap 'rm -rf "$snap"' EXIT
+  show docker build --progress=plain --build-context alidist="$snap" --build-context sw="$SW" \
     --build-arg ALIDIST_COMMIT="$commit" --build-arg FLAVOUR=$flavour \
     --build-arg BUILD_UID="$(id -u)" --build-arg BUILD_GID="$(id -g)" \
     -t "dd-deps:$tag" -f "$DOCKER_DIR/dd-deps.Dockerfile" "$DOCKER_DIR" 2>&1 | tee "$log"

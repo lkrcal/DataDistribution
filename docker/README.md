@@ -13,9 +13,10 @@ git clone -b dd-ucx git@github.com:lkrcal/alidist.git                       # al
 | Path | What |
 |---|---|
 | `DataDistribution/` | your DD checkout, mounted into the containers; `docker/` holds the scripts in this README |
-| `alidist/` | your alidist checkout; `dd-deps` reads commits from it |
+| `alidist/` | your alidist checkout, to work in |
+| `alidist-<name>/` | alidist worktrees, one per base you build (`alidist-daily`, `alidist-6448`); `dd-deps` builds from one |
 | `DataDistribution/build/<image>/` | DD CMake build trees, one per image (see [Developing DD](#3-developing-dd)) |
-| `deps/<tag>/{alidist,sw}` | aliBuild installation behind the image `dd-deps:<tag>`, plus the alidist commit it was built from |
+| `deps/<tag>/sw` | aliBuild installation behind the image `dd-deps:<tag>` |
 | `deps/mirror/` | git mirrors of the sources, shared by all installations (see [Source mirrors](#source-mirrors)) |
 | `fst/` | one directory per FST run |
 | `logs/` | logs of plans, builds and image builds |
@@ -50,14 +51,24 @@ docker build -t dd-builder:slc10 -f DataDistribution/docker/slc10-builder.alibui
 `DataDistribution/docker/dd-deps` installs, from one alidist commit, everything `DataDistribution`, `O2DPG` and `QualityControl` need. It uses the flags of the published slc10 release builds (`o2build`), so aliBuild downloads every package the release builds published and compiles only the rest. Run `DataDistribution/docker/dd-deps --help` for all options.
 
 ```
-DataDistribution/docker/dd-deps plan   [-n] [--hip] [ALIDIST_REF]   # what would be downloaded and what compiled; ~1 min
-DataDistribution/docker/dd-deps build  [-n] [--hip] [ALIDIST_REF]   # aliBuild in a detached container; resumable
-DataDistribution/docker/dd-deps status      [--hip] [ALIDIST_REF]
-DataDistribution/docker/dd-deps image  [-n] [--hip] [ALIDIST_REF]   # copy the finished installation into dd-deps:<tag>
-DataDistribution/docker/dd-deps shell  [-n] [--hip] [ALIDIST_REF]   # shell in the build environment, to debug a failure
+DataDistribution/docker/dd-deps plan   [-n] [--hip] [ALIDIST_DIR]   # what would be downloaded and what compiled; ~1 min
+DataDistribution/docker/dd-deps build  [-n] [-q] [--hip] [ALIDIST_DIR]   # aliBuild in a detached container; resumable
+DataDistribution/docker/dd-deps status      [--hip] [ALIDIST_DIR]
+DataDistribution/docker/dd-deps image  [-n] [--hip] [ALIDIST_DIR]   # copy the finished installation into dd-deps:<tag>
+DataDistribution/docker/dd-deps shell  [-n] [--hip] [ALIDIST_DIR]   # shell in the build environment, to debug a failure
 ```
 
-`ALIDIST_REF` is any commit, branch or tag of `alidist/` and defaults to `HEAD`. Uncommitted changes are not used: `dd-deps` copies the commit into `deps/<tag>/alidist`, so you can keep working in `alidist/` while a build runs.
+`ALIDIST_DIR` is the alidist checkout to build from, a path or a directory name in the workspace; it defaults to `alidist`. It is mounted into the build as it is, and the tag comes from its `HEAD` commit. Give every base its own git worktree, so a build never sees you switch branches:
+
+```bash
+git -C alidist worktree add ../alidist-6448 dd-ucx-6448
+DataDistribution/docker/dd-deps plan --hip alidist-6448
+```
+
+- **Keep the worktree still while its build runs.** Don't commit, switch branches or edit recipes in it. `build` and `image` refuse to start if it has uncommitted or untracked changes: aliBuild reads every recipe in the directory, and the tag only names `HEAD`. The build checks again at its end and fails if `HEAD` moved or files changed.
+- **A new commit in the worktree means a new tag**, so a new installation in `deps/<tag>`. The old one stays as it was.
+- **`plan` and `shell` accept changes, with a warning**, so you can try a recipe edit before committing it.
+- **A branch can be checked out in only one worktree.** Before adding a worktree for the branch `alidist/` is on, move `alidist/` off it (`git -C alidist switch --detach`).
 
 ### 2a. Choose the alidist commit
 
@@ -65,20 +76,20 @@ DataDistribution/docker/dd-deps shell  [-n] [--hip] [ALIDIST_REF]   # shell in t
 
 **An alidist pull request**, for example David's PR 6448:
 ```bash
-cd alidist
-git fetch upstream pull/6448/head:pr-6448      # git fetch -f ... to update it later
-git switch -c dd-ucx-6448 pr-6448
-git cherry-pick b5e91ff7d                      # Data Distribution: add UCX as dependency
-cd ..
-DataDistribution/docker/dd-deps plan --hip dd-ucx-6448
+git -C alidist fetch upstream pull/6448/head:pr-6448      # git fetch -f ... to update it later
+git -C alidist worktree add -b dd-ucx-6448 ../alidist-6448 pr-6448
+git -C alidist-6448 cherry-pick b5e91ff7d                 # Data Distribution: add UCX as dependency
+DataDistribution/docker/dd-deps plan --hip alidist-6448
 ```
 
-**Another base,** a release tag or `upstream/master`: do the same with a branch starting from it.
+**Another base,** a release tag or `upstream/master`: do the same with a branch and a worktree starting from it, for example `git -C alidist worktree add -b dd-ucx-daily ../alidist-daily upstream/master`.
+
+**Updating a base** (a new push to the PR): fetch, then rebase or reset the branch in its worktree while no build of it runs. The new `HEAD` gets a new tag and installation.
 
 ### 2b. Plan
 
 ```bash
-DataDistribution/docker/dd-deps plan --hip dd-ucx-6448
+DataDistribution/docker/dd-deps plan --hip alidist-6448
 ```
 
 The plan prints the `build` lines and a count; the full aliBuild plan goes to `logs/*-dd-deps-plan-<tag>.log`. `reuse` means downloaded from S3, or already installed. Everything else gets compiled, and the plan is the proof of what can't be downloaded. Results from 2026-12-11:
@@ -95,26 +106,30 @@ The plan prints the `build` lines and a count; the full aliBuild plan goes to `l
 ### 2c. Build
 
 ```bash
-DataDistribution/docker/dd-deps build --hip dd-ucx-6448
+DataDistribution/docker/dd-deps build --hip alidist-6448
 docker logs -f dd-deps-build-alidist-<hash>-hip    # follow; Ctrl-C stops only the following
-DataDistribution/docker/dd-deps status --hip dd-ucx-6448
+DataDistribution/docker/dd-deps status --hip alidist-6448
 ```
 
-- **Where things go:** the build runs in the container `dd-deps-build-<tag>` (image `dd-builder:slc10`) with `deps/<tag>/sw` mounted as `/opt/alice/sw`. The log goes to `logs/*-dd-deps-build-<tag>.log` and ends with `dd-deps build: done` or `FAILED`.
+- **Where things go:** the build runs in the container `dd-deps-build-<tag>` (image `dd-builder:slc10`) with `deps/<tag>/sw` mounted as `/opt/alice/sw` and the worktree as `/opt/alice/alidist`. For a worktree it also mounts `alidist/.git` at its own path, because the worktree's `.git` file points there. The log goes to `logs/*-dd-deps-build-<tag>.log` and ends with `dd-deps build: done` or `FAILED`.
+- **Following the build:** without a terminal, aliBuild shows a package's build output only with `--debug`, so `dd-deps build` passes it: `docker logs -f` and the build log show the compiler output of every package as it builds. `-q` leaves it out; each package's output is still in `deps/<tag>/sw/BUILD/<package>-latest/log` while it builds, and stays there only if it fails (aliBuild deletes the build directory of an installed package).
+- **Progress:** the build container also runs `build-progress`, which writes to the build log a line when a package starts or stops compiling, and every 10 minutes while one compiles: `build-progress: compiling O2 (52 min, log 18234 lines); 87 packages installed`. You can run it on the host for any installation, also for a build started without it: `DataDistribution/docker/build-progress deps/<tag>/sw`.
+- **`recc`:** `o2build` sets `USE_RECC=1` like the release builders, otherwise HepMC3, O2 and O2Physics would get other hashes and never be downloaded. Their recipes then compile through `recc`, which needs the builders' cache server at `localhost:8085` and fails without it: CMake reports that the compiler `is not able to compile a simple test program`. The `recc` in `docker/` just runs the compiler; it is mounted, and copied into the images, as `/usr/local/bin/recc`, ahead of the real `/usr/bin/recc`.
 - **Resuming:** run the same `build` command again after a failure, a fix or a reboot; aliBuild skips the packages that are already installed. Stop a build with `docker stop dd-deps-build-<tag>`.
 - **Debugging a failed package:** aliBuild prints the path of its log under `deps/<tag>/sw/BUILD/`. `DataDistribution/docker/dd-deps shell ...` opens a shell with the same mounts; run `o2build <package> -j 96 --debug` there.
 - **`JOBS=128 DataDistribution/docker/dd-deps build ...`** changes the parallelism (default 96). epn290 has 192 cores and 1 TB of RAM.
 - **CPU and HIP never mix.** The flavour is stored in `deps/<tag>/sw/o2build.env`, and `o2build` reads it for every build in that installation, inside the image too.
+- **Builds of different worktrees can run in parallel**, each in its own container. Run their first plans one after the other: a plan clones the missing mirrors in the shared `deps/mirror`, and two clones of the same mirror would collide. Two builds at the default `JOBS=96` use all 192 cores.
 - **Rough durations:** the CPU flavour of a release commit downloads about 37 GB in 15-30 min. `--hip` on a release commit adds O2 and ONNXRuntime from source, about 1-2 h. PR 6448 compiles the whole stack, GCC, ROOT, Geant4 and ROCm included: plan for most of a day.
 
 ### 2d. Image
 
 ```bash
-DataDistribution/docker/dd-deps image --hip dd-ucx-6448
+DataDistribution/docker/dd-deps image --hip alidist-6448
 docker builder prune -f      # the build cache keeps a copy of the installation (~40 GB)
 ```
 
-- **What it does:** copies `deps/<tag>/sw` and `deps/<tag>/alidist` into `dd-deps:<tag>` (`dd-deps.Dockerfile`). It refuses to run unless the build finished.
+- **What it does:** copies `deps/<tag>/sw` and the alidist commit into `dd-deps:<tag>` (`dd-deps.Dockerfile`). The image gets a standalone clone of the commit in `/opt/alice/alidist`, because a worktree's `.git` points outside the image; `ddbuild` in the image needs those recipes. It refuses to run unless the build finished and the worktree is still at that commit without changes.
 - **Check:** `ddbuild --plan` in the new image must compile nothing but DataDistribution.
 - **Keep `deps/<tag>/` as long as you might rebuild the image** (for example after a new builder image), or build more packages into it.
 
@@ -134,6 +149,7 @@ Old leftovers you can delete:
 | `plan-6448/` | the plan experiments of 2026-12-08 |
 | `docker.bak-20261211/` | the scripts before `dd-deps` and `dd-run`, from before they moved into the DD repository |
 | `dd-deps:alidist-245e15347` | an image without UCX |
+| `deps/<tag>/alidist` | the alidist copies made by `dd-deps` before it built from worktrees |
 
 ### Source mirrors
 
@@ -181,7 +197,7 @@ cmake --preset relwithdebinfo && cmake --build --preset relwithdebinfo   # optim
 This is the production build (RelWithDebInfo, the alidist recipe), installed into the image's `/opt/alice/sw`, and the container is then committed as an image:
 
 ```bash
-DEPS=dd-deps:alidist-$(git -C alidist rev-parse --short HEAD)     # or any dd-deps image
+DEPS=dd-deps:alidist-$(git -C alidist-daily rev-parse --short HEAD)-hip     # or any dd-deps image
 DDREV=$(git -C DataDistribution rev-parse --short HEAD)
 git -C DataDistribution diff --quiet HEAD || DDREV=$DDREV-dirty
 TAG=$DDREV-${DEPS#dd-deps:}
@@ -261,6 +277,8 @@ The store path (`store/95/950e...`) is the package hash from `reuse O2/... <hash
 | `dd-deps.Dockerfile` | `dd-deps:<tag>`, only used by `dd-deps image` |
 | `dd-run` | dev and FST containers (host) |
 | `fst-dd.sh` | the FST, in the container (`dd-run --fst`) |
+| `build-progress` | progress lines for an aliBuild installation, run next to the build by `dd-deps build` |
+| `recc` | replaces the remote-cache compiler launcher by a plain call of the compiler |
 | `o2build` | aliBuild with the release flags, a clean environment and the GPU flavour of the installation |
 | `ddbuild` | `o2build DataDistribution` |
 | `alice-dd.sh` | environment of the dependencies (`/etc/profile.d`, loaded by `dd-entrypoint`) |
