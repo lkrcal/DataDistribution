@@ -27,7 +27,7 @@ Every script prints each docker command, prefixed with `+`, before running it. W
 
 | Image | Contents | Made by |
 |---|---|---|
-| `dd-builder:slc10` | the ALICE slc10 builder, aliBuild 2.0.7, tmux, numactl, clangd | `docker build`, [step 1](#1-builder-image) |
+| `dd-builder:slc10` | the ALICE slc10 builder, aliBuild 2.0.8, tmux, numactl, clangd | `docker build`, [step 1](#1-builder-image) |
 | `dd-deps:alidist-<hash>` | builder + DD dependencies, O2DPG, QualityControl from alidist `<hash>`; O2 without GPU code, as published by the release builds | `DataDistribution/docker/dd-deps`, [step 2](#2-dependency-image-dd-deps) |
 | `dd-deps:alidist-<hash>-hip` | the same, but O2 with HIP for MI50/MI100 (gfx906, gfx908) | `DataDistribution/docker/dd-deps --hip` |
 | `dd:<dd-hash>-alidist-<hash>` | a `dd-deps` image plus DD built by aliBuild, as in production | `docker commit`, [step 3](#alibuild-build-of-dd-and-a-dd-image) |
