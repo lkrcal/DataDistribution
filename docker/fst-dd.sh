@@ -75,12 +75,13 @@ echo "shared memory: $(df -h --output=size,used,avail /dev/shm | tail -1)"
 export FST_TMUX_BATCH_MODE=1 FST_TMUX_NOWAIT=1 FST_TMUX_LOGPREFIX=$WORKDIR/dpl_tasks
 
 # This script is PID 1 of the container, which ignores SIGINT and SIGTERM without a handler:
-# on Ctrl-C or docker stop, stop the workflows and StfBuilder, then let start_tmux.sh finish.
+# on Ctrl-C or docker stop, stop the workflows and StfBuilder (stop_hard below, within ~150 s; use
+# docker stop -t 180), then let start_tmux.sh finish.
 stop() {
   pkill -INT -f 'o2-dpl-run --session'
   pkill -INT -x StfBuilder
 }
-trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; touch $WORKDIR/.stopped; stop' INT TERM
+trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; touch $WORKDIR/.stopped; stop_hard &' INT TERM
 
 # wait_gone SECONDS PGREP_ARGS...: true when no process matches within SECONDS
 wait_gone() {
