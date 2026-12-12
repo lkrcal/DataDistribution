@@ -231,8 +231,6 @@ void TfBuilderInputFairMQ::stop(std::shared_ptr<ConsulTfBuilder> pConfig)
 /// Receiving thread
 void TfBuilderInputFairMQ::DataHandlerThread(const std::uint32_t pFlpIndex, const std::string pStfSenderId)
 {
-  std::uint64_t lNumStfs = 0;
-
   DataDistLogger::SetThreadName(fmt::format("Receiver[{}]", pStfSenderId));
   DDDLOG("Starting receiver thread for StfSender[{}]", pStfSenderId);
 
@@ -286,7 +284,6 @@ void TfBuilderInputFairMQ::DataHandlerThread(const std::uint32_t pFlpIndex, cons
 
     // send to deserializer thread so that we can keep receiving
     mReceivedDataQueue.push(lTfId, lStfHeader.mOrigin, pStfSenderId, std::move(lStfHdr), std::move(lStfData));
-    lNumStfs++;
   }
 
   DDDLOG("Exiting input thread [{}]", pFlpIndex);

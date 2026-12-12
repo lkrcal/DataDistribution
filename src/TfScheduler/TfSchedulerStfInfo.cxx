@@ -311,8 +311,6 @@ void TfSchedulerStfInfo::HighWatermarkThread()
   lStfsToErase.reserve(1000);
 
 
-  std::size_t lNoStfSenderBufferAvailableCnt = 0;
-
   while (mRunning) {
     std::vector<std::uint64_t> lStfsToDrop;
     std::uint64_t lStfsToDropSize = 0;
@@ -417,7 +415,6 @@ void TfSchedulerStfInfo::HighWatermarkThread()
         lStfSenderToFree, lStfsToDrop.size(), lStfsToDropSize);
     }
 
-    lNoStfSenderBufferAvailableCnt += lStfsToDrop.size();
     DDMON("tfscheduler", "tf.rejected.stfs_drop_size", lStfsToDropSize);
     DDMON("tfscheduler", "tf.rejected.total", mNotScheduledTfsCount);
   }
