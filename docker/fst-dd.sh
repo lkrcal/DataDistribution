@@ -80,7 +80,7 @@ stop() {
   pkill -INT -f 'o2-dpl-run --session'
   pkill -INT -x StfBuilder
 }
-trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; stop' INT TERM
+trap 'echo "fst-dd: stopping the DPL workflows and StfBuilder"; touch $WORKDIR/.stopped; stop' INT TERM
 
 # wait_gone SECONDS PGREP_ARGS...: true when no process matches within SECONDS
 wait_gone() {
@@ -122,7 +122,7 @@ watchdog() {
   while kill -0 $fst 2> /dev/null; do
     used=$(df -B1M --output=used /dev/shm | tail -1)
     [ $used -gt $peak ] && { peak=$used; echo $peak > $WORKDIR/.shm_peak_mb; }
-    if grep -qE "Workflow crashed|SEVERE" $WORKDIR/dpl_tasks_[01].log 2> /dev/null; then
+    if [ ! -e $WORKDIR/.stopped ] && grep -qE "Workflow crashed|SEVERE" $WORKDIR/dpl_tasks_[01].log 2> /dev/null; then
       abort "a reconstruction workflow crashed"; return
     fi
     case $phase in
@@ -152,6 +152,8 @@ echo "TFs sent by StfBuilder: ${sent:-none}, reconstructed: $reco; peak shared m
 
 failed=$(grep -lE "SEVERE|Workflow crashed|Bus error|Segmentation fault|core dumped" dpl_tasks_*.log)
 problems=()
+# a stopped run fails, and processes stopped in the middle of a TF can crash on the way out
+[ -e .stopped ] && problems+=("stopped by Ctrl-C or docker stop")
 [ -n "$failed" ] && problems+=("errors in: $(echo $failed)")
 [ -e .watchdog ] && problems+=("$(cat .watchdog)")
 [ "${sent:-0}" -eq "$NTIMEFRAMES" ] || problems+=("StfBuilder sent ${sent:-no} TFs of $NTIMEFRAMES")
