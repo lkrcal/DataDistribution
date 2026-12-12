@@ -37,7 +37,7 @@ ExternalProject_Add(jemalloc
   UPDATE_COMMAND ""
   # GCC 16's libstdc++ no longer declares std::__throw_bad_alloc through <new>: use the standard throw,
   # as upstream did after 5.3.0 (jemalloc 1a15fe33a, in 5.4.0)
-  PATCH_COMMAND sed -i "s/std::__throw_bad_alloc();/throw std::bad_alloc();/" src/jemalloc_cpp.cpp
+  PATCH_COMMAND sed -i "s/std::__throw_bad_alloc()/throw std::bad_alloc()/" src/jemalloc_cpp.cpp
 
   SOURCE_DIR "${CMAKE_BINARY_DIR}/3rdparty/jemalloc"
 
